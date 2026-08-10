@@ -106,6 +106,18 @@ export class AthleteCardDto {
   @ApiProperty({ example: 'Intermediário' })
   level!: string;
 
+  @ApiProperty({ example: 1250 })
+  xp!: number;
+
+  @ApiPropertyOptional({ nullable: true, example: 'Corredor de 10K' })
+  bio!: string | null;
+
+  @ApiProperty({ example: 4 })
+  eventsCount!: number;
+
+  @ApiProperty({ example: 12 })
+  trainingsCount!: number;
+
   @ApiProperty({ example: false })
   following!: boolean;
 }
@@ -121,6 +133,7 @@ export class AthletesListResponseDto {
         avatarUrl: 'https://cdn.boraouvamo.com/avatars/rayan.jpg',
         city: 'São Paulo',
         level: 'Intermediário',
+        xp: 1250,
         following: false,
       },
     ],

@@ -7,6 +7,8 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { Auth } from '../../common/decorators/auth.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AuthenticatedUser } from '../auth/types/auth.types';
 import {
   CancelRegistrationDto,
   CreateRegistrationDto,
@@ -25,31 +27,43 @@ export class RegistrationsController {
   @Get()
   @ApiOperation({ summary: 'Minhas inscrições / carteira (mobile)' })
   @ApiOkResponse({ type: RegistrationListResponseDto })
-  findAll(@Query() _query: RegistrationsQueryDto) {
-    return this.registrationsService.notImplemented('findAll');
+  findAll(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: RegistrationsQueryDto,
+  ) {
+    return this.registrationsService.findAll(user, query);
   }
 
   @Get('by-event/:eventId')
   @ApiOperation({ summary: 'Inscrição do usuário em um evento' })
   @ApiParam({ name: 'eventId', format: 'uuid' })
   @ApiOkResponse({ type: RegistrationDto })
-  byEvent(@Param('eventId') _eventId: string) {
-    return this.registrationsService.notImplemented('byEvent');
+  byEvent(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('eventId') eventId: string,
+  ) {
+    return this.registrationsService.byEvent(user, eventId);
   }
 
   @Get(':id')
   @ApiOperation({ summary: 'Detalhe da inscrição + ticket/QR' })
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiOkResponse({ type: RegistrationDto })
-  findOne(@Param('id') _id: string) {
-    return this.registrationsService.notImplemented('findOne');
+  findOne(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+  ) {
+    return this.registrationsService.findOne(user, id);
   }
 
   @Post()
   @ApiOperation({ summary: 'Criar inscrição PENDING_PAYMENT' })
   @ApiCreatedResponse({ type: RegistrationDto })
-  create(@Body() _dto: CreateRegistrationDto) {
-    return this.registrationsService.notImplemented('create');
+  create(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: CreateRegistrationDto,
+  ) {
+    return this.registrationsService.create(user, dto);
   }
 
   @Post(':id/cancel')
@@ -57,9 +71,10 @@ export class RegistrationsController {
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiOkResponse({ type: RegistrationDto })
   cancel(
-    @Param('id') _id: string,
-    @Body() _dto: CancelRegistrationDto,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: CancelRegistrationDto,
   ) {
-    return this.registrationsService.notImplemented('cancel');
+    return this.registrationsService.cancel(user, id, dto);
   }
 }

@@ -8,7 +8,9 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { Auth } from '../../common/decorators/auth.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { SuccessResponseDto } from '../../common/dto/api-response.dto';
+import { AuthenticatedUser } from '../auth/types/auth.types';
 import {
   CheckoutRequestDto,
   CheckoutResponseDto,
@@ -31,16 +33,22 @@ export class PaymentsController {
     summary: 'Calcular composição de preço (centavos + piso taxa)',
   })
   @ApiOkResponse({ type: PaymentQuoteResponseDto })
-  quote(@Body() _dto: PaymentQuoteRequestDto) {
-    return this.paymentsService.notImplemented('quote');
+  quote(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: PaymentQuoteRequestDto,
+  ) {
+    return this.paymentsService.quote(user, dto);
   }
 
   @Post('coupons/validate')
   @Auth()
   @ApiOperation({ summary: 'Validar cupom (mobile checkout)' })
   @ApiOkResponse({ type: ValidateCouponResponseDto })
-  validateCoupon(@Body() _dto: ValidateCouponRequestDto) {
-    return this.paymentsService.notImplemented('validateCoupon');
+  validateCoupon(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: ValidateCouponRequestDto,
+  ) {
+    return this.paymentsService.validateCoupon(user, dto);
   }
 
   @Post('checkout')
@@ -53,10 +61,11 @@ export class PaymentsController {
   })
   @ApiCreatedResponse({ type: CheckoutResponseDto })
   checkout(
-    @Body() _dto: CheckoutRequestDto,
-    @Headers('idempotency-key') _idempotencyKey?: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: CheckoutRequestDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.paymentsService.notImplemented('checkout');
+    return this.paymentsService.checkout(user, dto, idempotencyKey);
   }
 
   @Get(':id/status')
@@ -64,15 +73,18 @@ export class PaymentsController {
   @ApiOperation({ summary: 'Status do pagamento' })
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiOkResponse({ type: PaymentStatusDto })
-  status(@Param('id') _id: string) {
-    return this.paymentsService.notImplemented('status');
+  status(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+  ) {
+    return this.paymentsService.status(user, id);
   }
 
   @Post('webhooks/:provider')
   @ApiOperation({ summary: 'Webhook do gateway (público)' })
   @ApiParam({ name: 'provider', example: 'stripe' })
   @ApiOkResponse({ type: SuccessResponseDto })
-  webhook(@Param('provider') _provider: string, @Body() _body: unknown) {
-    return this.paymentsService.notImplemented('webhook');
+  webhook(@Param('provider') provider: string, @Body() body: unknown) {
+    return this.paymentsService.webhook(provider, body);
   }
 }

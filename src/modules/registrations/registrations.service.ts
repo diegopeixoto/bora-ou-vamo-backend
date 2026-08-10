@@ -1,10 +1,291 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  EventStatus,
+  Prisma,
+  RegistrationStatus,
+} from '@prisma/client';
+import { randomBytes } from 'crypto';
+import { PrismaService } from '../../prisma/prisma.service';
+import { AuthenticatedUser } from '../auth/types/auth.types';
+import {
+  CancelRegistrationDto,
+  CreateRegistrationDto,
+  RegistrationsQueryDto,
+} from './dto/registrations.dto';
+
+type RegistrationWithRelations = Prisma.RegistrationGetPayload<{
+  include: {
+    distance: true;
+    event: {
+      include: {
+        distances: true;
+      };
+    };
+  };
+}>;
 
 @Injectable()
 export class RegistrationsService {
-  notImplemented(operation: string): never {
-    throw new NotImplementedException(
-      `Registrations.${operation} ainda não implementado`,
-    );
+  constructor(private readonly prisma: PrismaService) {}
+
+  async findAll(user: AuthenticatedUser, query: RegistrationsQueryDto) {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    const statusFilter = query.status ?? 'upcoming';
+    const now = new Date();
+
+    const where: Prisma.RegistrationWhereInput = {
+      userId: user.id,
+      ...(statusFilter === 'upcoming'
+        ? {
+            status: {
+              in: [
+                RegistrationStatus.PENDING_PAYMENT,
+                RegistrationStatus.CONFIRMED,
+              ],
+            },
+            event: { startsAt: { gte: now } },
+          }
+        : statusFilter === 'past'
+          ? {
+              OR: [
+                { status: { in: [RegistrationStatus.COMPLETED, RegistrationStatus.PAST] } },
+                {
+                  status: RegistrationStatus.CONFIRMED,
+                  event: { startsAt: { lt: now } },
+                },
+              ],
+            }
+          : {}),
+    };
+
+    const [total, rows] = await Promise.all([
+      this.prisma.registration.count({ where }),
+      this.prisma.registration.findMany({
+        where,
+        include: {
+          distance: true,
+          event: {
+            include: { distances: { orderBy: { createdAt: 'asc' } } },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
+
+    return {
+      data: rows.map((row) => this.toDto(row)),
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    };
+  }
+
+  async byEvent(user: AuthenticatedUser, eventId: string) {
+    const row = await this.prisma.registration.findFirst({
+      where: {
+        userId: user.id,
+        eventId,
+        status: {
+          notIn: [RegistrationStatus.CANCELLED],
+        },
+      },
+      include: {
+        distance: true,
+        event: {
+          include: { distances: { orderBy: { createdAt: 'asc' } } },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (!row) {
+      throw new NotFoundException('Inscrição não encontrada para este evento');
+    }
+
+    return this.toDto(row);
+  }
+
+  async findOne(user: AuthenticatedUser, id: string) {
+    const row = await this.getOwned(user.id, id);
+    return this.toDto(row);
+  }
+
+  async create(user: AuthenticatedUser, dto: CreateRegistrationDto) {
+    const event = await this.prisma.event.findUnique({
+      where: { id: dto.eventId },
+      include: { distances: true },
+    });
+
+    if (!event || event.status !== EventStatus.PUBLISHED) {
+      throw new NotFoundException('Evento não disponível para inscrição');
+    }
+
+    const now = new Date();
+    if (event.registrationOpensAt && event.registrationOpensAt > now) {
+      throw new BadRequestException('Inscrições ainda não estão abertas');
+    }
+    if (event.registrationClosesAt && event.registrationClosesAt < now) {
+      throw new BadRequestException('Inscrições encerradas para este evento');
+    }
+
+    const distance = event.distances.find((item) => item.id === dto.distanceId);
+    if (!distance) {
+      throw new BadRequestException('Distância inválida para este evento');
+    }
+
+    if (dto.lotId) {
+      const lot = await this.prisma.eventLot.findFirst({
+        where: { id: dto.lotId, eventId: event.id },
+      });
+      if (!lot) {
+        throw new BadRequestException('Lote inválido para este evento');
+      }
+    }
+
+    const existing = await this.prisma.registration.findFirst({
+      where: {
+        userId: user.id,
+        eventId: event.id,
+        status: {
+          in: [
+            RegistrationStatus.PENDING_PAYMENT,
+            RegistrationStatus.CONFIRMED,
+          ],
+        },
+      },
+    });
+
+    if (existing) {
+      throw new ConflictException('Você já possui inscrição ativa neste evento');
+    }
+
+    const created = await this.prisma.registration.create({
+      data: {
+        userId: user.id,
+        eventId: event.id,
+        distanceId: distance.id,
+        lotId: dto.lotId,
+        status: RegistrationStatus.PENDING_PAYMENT,
+        qrCode: this.generateQrCode(),
+        pricePaidCents: 0,
+        emergencyName: dto.emergencyName,
+        emergencyPhone: dto.emergencyPhone,
+        emergencyRelation: dto.emergencyRelation,
+        kitInfo: `A retirada do kit do ${event.title} acontece nos dias anteriores à prova, das 10h às 20h.`,
+      },
+      include: {
+        distance: true,
+        event: {
+          include: { distances: { orderBy: { createdAt: 'asc' } } },
+        },
+      },
+    });
+
+    return this.toDto(created);
+  }
+
+  async cancel(
+    user: AuthenticatedUser,
+    id: string,
+    _dto: CancelRegistrationDto,
+  ) {
+    const row = await this.getOwned(user.id, id);
+
+    if (row.status === RegistrationStatus.CANCELLED) {
+      return this.toDto(row);
+    }
+
+    if (
+      row.status !== RegistrationStatus.PENDING_PAYMENT &&
+      row.status !== RegistrationStatus.CONFIRMED
+    ) {
+      throw new BadRequestException('Inscrição não pode ser cancelada');
+    }
+
+    const updated = await this.prisma.registration.update({
+      where: { id: row.id },
+      data: {
+        status: RegistrationStatus.CANCELLED,
+        cancelledAt: new Date(),
+      },
+      include: {
+        distance: true,
+        event: {
+          include: { distances: { orderBy: { createdAt: 'asc' } } },
+        },
+      },
+    });
+
+    return this.toDto(updated);
+  }
+
+  private async getOwned(userId: string, id: string) {
+    const row = await this.prisma.registration.findFirst({
+      where: { id, userId },
+      include: {
+        distance: true,
+        event: {
+          include: { distances: { orderBy: { createdAt: 'asc' } } },
+        },
+      },
+    });
+
+    if (!row) {
+      throw new NotFoundException('Inscrição não encontrada');
+    }
+
+    return row;
+  }
+
+  private generateQrCode(): string {
+    return `BV-${randomBytes(4).toString('hex').toUpperCase()}`;
+  }
+
+  private toDto(row: RegistrationWithRelations) {
+    return {
+      id: row.id,
+      eventId: row.eventId,
+      distanceId: row.distanceId,
+      distanceLabel: row.distance?.label ?? null,
+      lotId: row.lotId,
+      status: row.status,
+      pricePaidCents: row.pricePaidCents,
+      qrCode: row.qrCode,
+      bib: row.bib,
+      kitInfo: row.kitInfo,
+      emergencyName: row.emergencyName,
+      emergencyPhone: row.emergencyPhone,
+      emergencyRelation: row.emergencyRelation,
+      checkedInAt: row.checkedInAt?.toISOString() ?? null,
+      paidAt: row.paidAt?.toISOString() ?? null,
+      cancelledAt: row.cancelledAt?.toISOString() ?? null,
+      createdAt: row.createdAt.toISOString(),
+      event: {
+        id: row.event.id,
+        slug: row.event.slug,
+        title: row.event.title,
+        modality: row.event.modality,
+        status: row.event.status,
+        startsAt: row.event.startsAt.toISOString(),
+        startTime: row.event.startTime,
+        city: row.event.city,
+        state: row.event.state,
+        place: row.event.place,
+        coverUrl: row.event.coverUrl,
+        priceFromCents: row.event.priceFromCents,
+        distanceLabels: row.event.distances.map((d) => d.label),
+      },
+    };
   }
 }

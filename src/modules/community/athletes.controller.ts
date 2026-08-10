@@ -1,7 +1,10 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Param, ParseUUIDPipe, Query } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Auth } from '../../common/decorators/auth.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AuthenticatedUser } from '../auth/types/auth.types';
 import {
+  AthleteCardDto,
   AthletesListResponseDto,
   AthletesQueryDto,
 } from './dto/community.dto';
@@ -23,7 +26,20 @@ export class AthletesController {
     description: 'Lista paginada de atletas',
     type: AthletesListResponseDto,
   })
-  findAll(@Query() _query: AthletesQueryDto) {
-    return this.communityService.notImplemented('athletes.findAll');
+  findAll(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: AthletesQueryDto,
+  ) {
+    return this.communityService.findAthletes(user, query);
+  }
+
+  @Get(':id')
+  @ApiOperation({ summary: 'Perfil público de atleta' })
+  @ApiOkResponse({ type: AthleteCardDto })
+  findOne(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.communityService.findAthleteById(user, id);
   }
 }

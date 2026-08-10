@@ -559,7 +559,9 @@ async function seedRichProducer() {
       password: '123456',
       role: Role.ATHLETE,
       onboardingDone: true,
+      phone: '+5571998877665',
       city: 'Salvador, BA',
+      bio: 'Corredor de rua e funcional. Foco em 10K e meia. Treino 5x por semana.',
     }),
     upsertLocalUser({
       email: 'joao.runner@email.com',
@@ -570,6 +572,7 @@ async function seedRichProducer() {
       onboardingDone: true,
       phone: '+5571911112222',
       city: 'Lauro de Freitas, BA',
+      bio: 'Maratonista amador. Pace médio 5:20.',
     }),
     upsertLocalUser({
       email: 'ana.pace@email.com',
@@ -580,6 +583,7 @@ async function seedRichProducer() {
       onboardingDone: true,
       phone: '+5571922223333',
       city: 'Salvador, BA',
+      bio: 'Trail e corrida de montanha.',
     }),
     upsertLocalUser({
       email: 'carlos.trail@email.com',
@@ -589,6 +593,7 @@ async function seedRichProducer() {
       role: Role.ATHLETE,
       onboardingDone: true,
       city: 'Feira de Santana, BA',
+      bio: 'Crossfit RX e base aeróbica.',
     }),
     upsertLocalUser({
       email: 'bia.sprint@email.com',
@@ -598,6 +603,7 @@ async function seedRichProducer() {
       role: Role.ATHLETE,
       onboardingDone: true,
       city: 'Camaçari, BA',
+      bio: 'Velocista amadora e coach de corrida.',
     }),
     upsertLocalUser({
       email: 'pedro.pending@email.com',
@@ -607,6 +613,7 @@ async function seedRichProducer() {
       role: Role.ATHLETE,
       onboardingDone: true,
       city: 'Salvador, BA',
+      bio: 'Começando na corrida de rua.',
     }),
   ]);
 
@@ -762,6 +769,30 @@ async function seedRichProducer() {
         feeCents: 429,
         discountCents: 1590,
         couponId: couponMeia.id,
+      },
+    },
+    {
+      userId: athleteDemo.id,
+      eventId: desafioPast.id,
+      distanceId: distFunc.id,
+      lotId: lotPast.id,
+      status: RegistrationStatus.COMPLETED,
+      qrCode: 'BV-SEED-DF-003',
+      bib: '44',
+      kitInfo: 'Kit funcional · Número 44',
+      pricePaidCents: 5900,
+      emergencyName: 'Maria Demo',
+      emergencyPhone: '+5571990001111',
+      emergencyRelation: 'Esposa',
+      paidAt: daysFromNow(-28),
+      checkedInAt: daysFromNow(-15),
+      payment: {
+        method: PaymentMethod.PIX,
+        status: PaymentStatus.PAID,
+        amountCents: 5900,
+        feeCents: 177,
+        discountCents: 0,
+        couponId: null,
       },
     },
     {
@@ -1083,6 +1114,9 @@ async function main() {
     password: '123456',
     role: Role.ATHLETE,
     onboardingDone: true,
+    phone: '+5571998877665',
+    city: 'Salvador, BA',
+    bio: 'Corredor de rua e funcional. Foco em 10K e meia. Treino 5x por semana.',
   });
 
   const rich = await seedRichProducer();
@@ -1098,6 +1132,8 @@ async function main() {
   });
 
   await seedEmailTemplates();
+  await seedWorkoutsAndAchievements();
+  await seedAthleteExperienceData();
 
   console.log('Seed OK:', {
     producer: rich.organizer,
@@ -1129,6 +1165,502 @@ async function seedEmailTemplates() {
       },
       update: {},
     });
+  }
+}
+
+async function seedWorkoutsAndAchievements() {
+  const workouts = [
+    {
+      key: 'corrida-intervalada',
+      title: 'CORRIDA INTERVALADA',
+      category: 'Corrida',
+      type: 'run',
+      durationMinutes: 40,
+      calories: 420,
+      level: 'Intermediário',
+      description: 'Aquecimento + tiros de 400m com recuperação ativa.',
+      distanceKm: 6,
+      exercises: [
+        { name: 'Aquecimento leve', sets: '1', reps: '8 min', rest: '—', tip: 'Ritmo conversável.', sortOrder: 0 },
+        { name: 'Tiro 400m', sets: '6', reps: '400 m', rest: '90s', tip: 'Cadência alta.', sortOrder: 1 },
+        { name: 'Volta à calma', sets: '1', reps: '5 min', rest: '—', tip: 'Caminhada leve.', sortOrder: 2 },
+      ],
+    },
+    {
+      key: 'crossfit-wod',
+      title: 'CROSSFIT WOD',
+      category: 'Crossfit',
+      type: 'crossfit',
+      durationMinutes: 48,
+      calories: 380,
+      level: 'Avançado',
+      description: 'AMRAP 20 com thrusters, pull-ups e box jumps.',
+      distanceKm: null as number | null,
+      exercises: [
+        { name: 'Thruster', sets: 'AMRAP', reps: '10', rest: '—', tip: 'Quadril baixo.', sortOrder: 0 },
+        { name: 'Pull-up', sets: 'AMRAP', reps: '8', rest: '—', tip: 'Use band se necessário.', sortOrder: 1 },
+        { name: 'Box jump', sets: 'AMRAP', reps: '12', rest: '—', tip: 'Aterrisse suave.', sortOrder: 2 },
+      ],
+    },
+    {
+      key: 'funcional-core',
+      title: 'FUNCIONAL CORE',
+      category: 'Funcional',
+      type: 'functional',
+      durationMinutes: 30,
+      calories: 260,
+      level: 'Iniciante',
+      description: 'Circuito de core e estabilidade.',
+      distanceKm: null as number | null,
+      exercises: [
+        { name: 'Prancha', sets: '3', reps: '40s', rest: '20s', tip: 'Quadril alinhado.', sortOrder: 0 },
+        { name: 'Dead bug', sets: '3', reps: '10/lado', rest: '30s', tip: 'Lombar no chão.', sortOrder: 1 },
+      ],
+    },
+    {
+      key: 'corrida-leve',
+      title: 'CORRIDA LEVE',
+      category: 'Corrida',
+      type: 'run',
+      durationMinutes: 35,
+      calories: 310,
+      level: 'Iniciante',
+      description: 'Rodagem contínua em ritmo conversável.',
+      distanceKm: 5,
+      exercises: [
+        { name: 'Aquecimento', sets: '1', reps: '5 min', rest: '—', tip: 'Comece caminhando.', sortOrder: 0 },
+        { name: 'Corrida contínua', sets: '1', reps: '25 min', rest: '—', tip: 'Ritmo confortável.', sortOrder: 1 },
+        { name: 'Volta à calma', sets: '1', reps: '5 min', rest: '—', tip: 'Caminhada + alongar.', sortOrder: 2 },
+      ],
+    },
+    {
+      key: 'mobilidade-full',
+      title: 'MOBILIDADE FULL BODY',
+      category: 'Funcional',
+      type: 'functional',
+      durationMinutes: 20,
+      calories: 90,
+      level: 'Iniciante',
+      description: 'Rotina de mobilidade para recuperação.',
+      distanceKm: null,
+      exercises: [
+        { name: 'World’s greatest stretch', sets: '2', reps: '6/lado', rest: '20s', tip: 'Respire fundo.', sortOrder: 0 },
+        { name: 'Hip opener', sets: '2', reps: '45s', rest: '20s', tip: 'Evite forçar a lombar.', sortOrder: 1 },
+      ],
+    },
+    {
+      key: 'hiit-orla',
+      title: 'HIIT ORLA',
+      category: 'Funcional',
+      type: 'functional',
+      durationMinutes: 28,
+      calories: 340,
+      level: 'Intermediário',
+      description: 'Intervalados curtos com foco em potência.',
+      distanceKm: 3,
+      exercises: [
+        { name: 'Sprint 30s', sets: '8', reps: '30s', rest: '30s', tip: 'Máximo esforço.', sortOrder: 0 },
+        { name: 'Burpee', sets: '4', reps: '10', rest: '40s', tip: 'Peito no chão.', sortOrder: 1 },
+      ],
+    },
+  ];
+
+  for (const item of workouts) {
+    const existing = await prisma.workout.findFirst({
+      where: { title: item.title },
+    });
+    if (existing) continue;
+
+    await prisma.workout.create({
+      data: {
+        title: item.title,
+        category: item.category,
+        type: item.type,
+        durationMinutes: item.durationMinutes,
+        calories: item.calories,
+        level: item.level,
+        description: item.description,
+        distanceKm: item.distanceKm,
+        exercises: {
+          create: item.exercises,
+        },
+      },
+    });
+  }
+
+  const achievements = [
+    {
+      code: 'FIRST_WORKOUT',
+      title: 'Primeiro treino',
+      description: 'Finalize sua primeira sessão',
+      icon: 'trophy',
+    },
+    {
+      code: 'FIRST_EVENT',
+      title: 'Primeira prova',
+      description: 'Confirme inscrição em um evento',
+      icon: 'medal',
+    },
+    {
+      code: 'STREAK_7',
+      title: 'Sequência',
+      description: 'Treine 7 dias seguidos',
+      icon: 'fire',
+    },
+    {
+      code: 'XP_1000',
+      title: 'Meta XP',
+      description: 'Acumule 1000 XP',
+      icon: 'target',
+    },
+  ];
+
+  for (const item of achievements) {
+    await prisma.achievement.upsert({
+      where: { code: item.code },
+      create: item,
+      update: {
+        title: item.title,
+        description: item.description,
+        icon: item.icon,
+      },
+    });
+  }
+}
+
+async function seedAthleteExperienceData() {
+  const athlete = await prisma.user.findUnique({
+    where: { email: 'atleta@bora.com' },
+  });
+  if (!athlete) return;
+
+  await prisma.userPrefs.update({
+    where: { userId: athlete.id },
+    data: {
+      onboardingDone: true,
+      onboardingModalities: ['corrida', 'funcional', 'crossfit'],
+      onboardingGoal: 'consistency',
+      showOnRanking: true,
+      notifPush: true,
+      notifEmail: true,
+      notifEventReminders: true,
+    },
+  });
+
+  const statsByEmail: Record<
+    string,
+    { xp: number; level: number; levelLabel: string; streakDays: number }
+  > = {
+    'atleta@bora.com': {
+      xp: 2450,
+      level: 12,
+      levelLabel: 'Intermediário',
+      streakDays: 7,
+    },
+    'joao.runner@email.com': {
+      xp: 3250,
+      level: 15,
+      levelLabel: 'Avançado',
+      streakDays: 12,
+    },
+    'ana.pace@email.com': {
+      xp: 2980,
+      level: 14,
+      levelLabel: 'Avançado',
+      streakDays: 9,
+    },
+    'carlos.trail@email.com': {
+      xp: 1840,
+      level: 9,
+      levelLabel: 'Intermediário',
+      streakDays: 3,
+    },
+    'bia.sprint@email.com': {
+      xp: 2640,
+      level: 13,
+      levelLabel: 'Intermediário',
+      streakDays: 5,
+    },
+    'pedro.pending@email.com': {
+      xp: 420,
+      level: 3,
+      levelLabel: 'Iniciante',
+      streakDays: 1,
+    },
+  };
+
+  for (const [email, stats] of Object.entries(statsByEmail)) {
+    const user = await prisma.user.findUnique({ where: { email } });
+    if (!user) continue;
+
+    await prisma.userStats.upsert({
+      where: { userId: user.id },
+      create: {
+        userId: user.id,
+        xp: stats.xp,
+        xpGoal: 3000,
+        level: stats.level,
+        levelLabel: stats.levelLabel,
+        streakDays: stats.streakDays,
+        lastWorkoutAt: daysFromNow(-1),
+      },
+      update: {
+        xp: stats.xp,
+        xpGoal: 3000,
+        level: stats.level,
+        levelLabel: stats.levelLabel,
+        streakDays: stats.streakDays,
+        lastWorkoutAt: daysFromNow(-1),
+      },
+    });
+
+    await prisma.userPrefs.updateMany({
+      where: { userId: user.id },
+      data: { showOnRanking: true },
+    });
+  }
+
+  const workouts = await prisma.workout.findMany({
+    where: { active: true },
+    orderBy: { title: 'asc' },
+  });
+
+  await prisma.workoutSession.deleteMany({ where: { userId: athlete.id } });
+  await prisma.xpLedger.deleteMany({ where: { userId: athlete.id } });
+
+  const sessionPlan = [
+    { offsetDays: -1, minutes: 36, calories: 320, titleIncludes: 'CORRIDA LEVE' },
+    { offsetDays: -2, minutes: 42, calories: 400, titleIncludes: 'CORRIDA INTERVALADA' },
+    { offsetDays: -3, minutes: 28, calories: 250, titleIncludes: 'FUNCIONAL CORE' },
+    { offsetDays: -5, minutes: 48, calories: 380, titleIncludes: 'CROSSFIT WOD' },
+    { offsetDays: -7, minutes: 22, calories: 95, titleIncludes: 'MOBILIDADE' },
+    { offsetDays: -8, minutes: 30, calories: 340, titleIncludes: 'HIIT ORLA' },
+    { offsetDays: -10, minutes: 35, calories: 300, titleIncludes: 'CORRIDA LEVE' },
+    { offsetDays: -12, minutes: 40, calories: 410, titleIncludes: 'CORRIDA INTERVALADA' },
+  ];
+
+  for (const plan of sessionPlan) {
+    const workout =
+      workouts.find((item) => item.title.includes(plan.titleIncludes)) ??
+      workouts[0];
+    if (!workout) continue;
+
+    const finishedAt = daysFromNow(plan.offsetDays);
+    const startedAt = new Date(finishedAt);
+    startedAt.setUTCMinutes(startedAt.getUTCMinutes() - plan.minutes);
+
+    const session = await prisma.workoutSession.create({
+      data: {
+        userId: athlete.id,
+        workoutId: workout.id,
+        status: 'finished',
+        startedAt,
+        finishedAt,
+        durationMinutes: plan.minutes,
+        calories: plan.calories,
+        xpEarned: 50,
+      },
+    });
+
+    await prisma.xpLedger.create({
+      data: {
+        userId: athlete.id,
+        amount: 50,
+        reason: 'workout_finished',
+        refType: 'WorkoutSession',
+        refId: session.id,
+      },
+    });
+  }
+
+  const achievementCodes = ['FIRST_WORKOUT', 'FIRST_EVENT', 'STREAK_7', 'XP_1000'];
+  for (const code of achievementCodes) {
+    const achievement = await prisma.achievement.findUnique({ where: { code } });
+    if (!achievement) continue;
+    await prisma.userAchievement.upsert({
+      where: {
+        userId_achievementId: {
+          userId: athlete.id,
+          achievementId: achievement.id,
+        },
+      },
+      create: {
+        userId: athlete.id,
+        achievementId: achievement.id,
+        unlockedAt: daysFromNow(-10),
+      },
+      update: {},
+    });
+  }
+
+  const organization = await prisma.organization.findFirst({
+    where: { cnpj: '42318907000155' },
+  });
+  if (!organization) return;
+
+  const extraEvents = [
+    {
+      slug: 'bahia-throwdown-2026',
+      title: 'Bahia Throwdown 2026',
+      description: 'Competição de CrossFit com heats eliminatórios e final no domingo.',
+      modality: EventModality.CROSSFIT,
+      startsAt: daysFromNow(20),
+      startTime: '08:00',
+      city: 'Salvador',
+      state: 'BA',
+      place: 'Arena Fonte Nova',
+      coverUrl:
+        'https://images.unsplash.com/photo-1517836357463-d25dfeac3438?w=1600&auto=format&fit=crop',
+      priceFromCents: 12900,
+      distanceLabel: 'RX / Scaled',
+      lotName: 'Lote 1',
+      lotNumber: 1,
+    },
+    {
+      slug: 'corrida-noturna-orla-2026',
+      title: 'Corrida Noturna da Orla',
+      description: '5K e 10K com largada ao pôr do sol e kit com camisa dry-fit.',
+      modality: EventModality.ROAD_RUN,
+      startsAt: daysFromNow(32),
+      startTime: '17:30',
+      city: 'Salvador',
+      state: 'BA',
+      place: 'Farol da Barra',
+      coverUrl:
+        'https://images.unsplash.com/photo-1476480862126-209bfaa8edc8?w=1600&auto=format&fit=crop',
+      priceFromCents: 6900,
+      distanceLabel: '5 km',
+      lotName: 'Lote único',
+      lotNumber: 1,
+    },
+    {
+      slug: 'treino-coletivo-funcional-2026',
+      title: 'Treino Coletivo Funcional',
+      description: 'Circuito aberto na praia com coaches convidados.',
+      modality: EventModality.FUNCTIONAL,
+      startsAt: daysFromNow(12),
+      startTime: '06:30',
+      city: 'Salvador',
+      state: 'BA',
+      place: 'Praia do Porto da Barra',
+      coverUrl:
+        'https://images.unsplash.com/photo-1571019614242-c5c5dee9f50b?w=1600&auto=format&fit=crop',
+      priceFromCents: 3900,
+      distanceLabel: '45 min',
+      lotName: 'Inscrição aberta',
+      lotNumber: 1,
+    },
+  ];
+
+  for (const item of extraEvents) {
+    const event = await prisma.event.upsert({
+      where: { slug: item.slug },
+      create: {
+        organizationId: organization.id,
+        slug: item.slug,
+        title: item.title,
+        description: item.description,
+        modality: item.modality,
+        status: EventStatus.PUBLISHED,
+        visibility: EventVisibility.PUBLIC,
+        startsAt: item.startsAt,
+        startTime: item.startTime,
+        city: item.city,
+        state: item.state,
+        place: item.place,
+        coverUrl: item.coverUrl,
+        priceFromCents: item.priceFromCents,
+        registrationOpensAt: daysFromNow(-15),
+        registrationClosesAt: daysFromNow(
+          Math.max(1, Math.floor((item.startsAt.getTime() - Date.now()) / 86400000) - 1),
+        ),
+        acceptPix: true,
+        acceptCard: true,
+        allowCoupons: true,
+      },
+      update: {
+        organizationId: organization.id,
+        title: item.title,
+        description: item.description,
+        modality: item.modality,
+        status: EventStatus.PUBLISHED,
+        visibility: EventVisibility.PUBLIC,
+        startsAt: item.startsAt,
+        startTime: item.startTime,
+        city: item.city,
+        state: item.state,
+        place: item.place,
+        coverUrl: item.coverUrl,
+        priceFromCents: item.priceFromCents,
+        deletedAt: null,
+      },
+    });
+
+    await prisma.registration.deleteMany({ where: { eventId: event.id } });
+    await prisma.eventDistance.deleteMany({ where: { eventId: event.id } });
+    await prisma.eventLot.deleteMany({ where: { eventId: event.id } });
+
+    const distance = await prisma.eventDistance.create({
+      data: {
+        eventId: event.id,
+        label: item.distanceLabel,
+        distanceKm:
+          item.modality === EventModality.ROAD_RUN
+            ? 5
+            : item.modality === EventModality.FUNCTIONAL
+              ? 3
+              : null,
+        priceCents: item.priceFromCents,
+        totalVacancies: 400,
+      },
+    });
+
+    const lot = await prisma.eventLot.create({
+      data: {
+        eventId: event.id,
+        number: item.lotNumber,
+        name: item.lotName,
+        priceCents: item.priceFromCents,
+        totalVacancies: 400,
+        soldCount: 42,
+        status: LotStatus.ACTIVE,
+        startsAt: daysFromNow(-15),
+        endsAt: daysFromNow(10),
+      },
+    });
+
+    if (item.slug === 'treino-coletivo-funcional-2026') {
+      await prisma.registration.create({
+        data: {
+          userId: athlete.id,
+          eventId: event.id,
+          distanceId: distance.id,
+          lotId: lot.id,
+          status: RegistrationStatus.CONFIRMED,
+          qrCode: 'BV-SEED-TF-001',
+          bib: '88',
+          kitInfo: 'Colete · Número 88',
+          pricePaidCents: item.priceFromCents,
+          emergencyName: 'Maria Demo',
+          emergencyPhone: '+5571990001111',
+          emergencyRelation: 'Esposa',
+          paidAt: daysFromNow(-2),
+          payment: {
+            create: {
+              method: PaymentMethod.PIX,
+              status: PaymentStatus.PAID,
+              amountCents: item.priceFromCents,
+              feeCents: 0,
+              discountCents: 0,
+              gatewayProvider: 'stripe',
+              gatewayPaymentId: 'seed_pay_treino_func',
+              idempotencyKey: 'seed-idem-BV-SEED-TF-001',
+              pixPayload: '00020126580014br.gov.bcb.pix0136BV-SEED-TF-001',
+            },
+          },
+        },
+      });
+    }
   }
 }
 

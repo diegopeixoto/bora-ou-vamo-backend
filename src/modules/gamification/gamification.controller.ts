@@ -1,6 +1,8 @@
 import { Controller, Get } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Auth } from '../../common/decorators/auth.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AuthenticatedUser } from '../auth/types/auth.types';
 import {
   AchievementsResponseDto,
   GamificationMeDto,
@@ -16,14 +18,14 @@ export class GamificationController {
   @Get('me')
   @ApiOperation({ summary: 'level, xp, xpGoal, streak' })
   @ApiOkResponse({ type: GamificationMeDto })
-  me() {
-    return this.gamificationService.notImplemented('me');
+  me(@CurrentUser() user: AuthenticatedUser) {
+    return this.gamificationService.me(user);
   }
 
   @Get('achievements')
   @ApiOperation({ summary: 'Badges + unlocked' })
   @ApiOkResponse({ type: AchievementsResponseDto })
-  achievements() {
-    return this.gamificationService.notImplemented('achievements');
+  achievements(@CurrentUser() user: AuthenticatedUser) {
+    return this.gamificationService.achievements(user);
   }
 }

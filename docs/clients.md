@@ -22,16 +22,19 @@ A resposta de login/register/refresh inclui `user.role`.
 
 ### Público (mobile + site)
 
-- `GET /events`, `/events/featured`, `/events/:id`, `/events/:id/distances`
+- `GET /events`, `/events/featured`, `/events/:id`, `/events/:id/distances` (**implementados**)
 - Conteúdo institucional (`/content/*`) quando existir
 - `GET /health`, `GET /health/ready`
 
 ### Atleta (mobile, JWT)
 
-- Auth, onboarding, users, settings
-- `GET /events/calendar`, `/events/nearby`, `/events/:id/route`
-- Registrations + payments (quote, cupom, checkout, status)
-- Workouts, community, gamification, notifications
+- Auth (`login`/`register`/`refresh`/`me`) — usado pelo app
+- Onboarding, users, settings (**implementados** — Fase C)
+- `GET /events/calendar`, `/events/nearby`, `/events/:id/route` (**implementados**)
+- Registrations + payments (**implementados** — checkout sandbox; webhook público)
+- Workouts, community, gamification, notifications (stubs)
+
+O app Expo (`bora_vamo_app`) consome auth, events, registrations, payments, users, settings e onboarding via `src/services/` (ver `docs/API-FASE-A.md`, `API-FASE-B.md`, `API-FASE-C.md` no app).
 
 ### Organizador (web `/produtor`, JWT + role)
 
