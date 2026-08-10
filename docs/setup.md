@@ -33,6 +33,7 @@ Relevantes em operação:
 | `STATUS_RAILWAY_URL` | API de status Railway |
 | `STATUS_GITLAB_URL` | API de status GitLab (status.io) |
 | `S3_*` | MinIO / storage |
+| `CORS_ORIGINS` | Origens Expo + Next |
 
 ## 2. Infraestrutura (Postgres + Redis + MinIO)
 
@@ -51,13 +52,18 @@ docker compose up -d
 ```bash
 npm run prisma:generate
 npm run prisma:migrate
-# ou, em CI/já migrado:
+npm run prisma:seed
+```
+
+Em ambiente já migrado / CI:
+
+```bash
 npx prisma migrate deploy
 ```
 
 Se `prisma generate` falhar com `EPERM` no Windows, pare o processo Nest que está usando o engine e rode de novo.
 
-Schema inclui auth, domínio multi-client, `EmailTemplate` e `SystemLog`.
+Schema inclui auth, multi-client (org/eventos), inscrição/pagamento, treinos/XP, `EmailTemplate` e `SystemLog`.
 
 CORS no `.env` deve incluir Expo e Next (ver `.env.example`). Se a API usar a porta `3000`, suba o Next em `3001`.
 
@@ -84,13 +90,18 @@ npm run start:dev
 | `npm run build` | Compila para `dist/` |
 | `npm run prisma:studio` | UI do Prisma |
 | `npm run prisma:migrate` | Cria/aplica migrations |
-| `npm run prisma:seed` | Seed (se configurado) |
+| `npm run prisma:seed` | Popula dados demo |
+| `npm run prisma:generate` | Regenera client Prisma |
 
-## Demo (dev)
+## Contas demo (após seed)
 
-Organizador com KYC aprovado (seed/ambiente local típico):
+| E-mail | Senha | Uso |
+|--------|-------|-----|
+| `atleta@bora.com` | `123456` | App mobile (atleta) |
+| `marina@boraeventos.com` | `bora1234` | Painel produtor (KYC aprovado) |
+| `kyc.pendente@boraeventos.com` | `bora1234` | Produtor com KYC em análise |
+| `admin@admin.com` | `admin123` | Painel plataforma |
 
-- e-mail: `marina@boraeventos.com`
-- senha: `bora1234`
+Cupons: `BORA10` (10%), `MEIA20`.
 
-Painel plataforma (`role=ADMIN`): use um admin criado em `/admin/admins` ou via seed.
+O seed do atleta demo inclui stats/XP, sessões de treino, conquistas e eventos públicos extras para popular ranking e calendário.

@@ -4,7 +4,8 @@ API REST compartilhada pelo **mobile (atleta)**, pelo **web (site + painel do or
 
 > Contrato de planejamento: [`../planejamento-backend.md`](../planejamento-backend.md)  
 > Swagger (local): `http://localhost:3000/docs`  
-> OpenAPI JSON: `http://localhost:3000/docs/json`
+> OpenAPI JSON: `http://localhost:3000/docs/json`  
+> Base da API: `http://localhost:3000/api/v1`
 
 ---
 
@@ -12,9 +13,9 @@ API REST compartilhada pelo **mobile (atleta)**, pelo **web (site + painel do or
 
 | Documento | Conteúdo |
 |-----------|----------|
-| [Setup local](./setup.md) | Postgres, Redis, MinIO e API |
-| [Arquitetura](./arquitetura.md) | Stack, pastas e módulos |
-| [Clients](./clients.md) | Mobile vs web, roles e CORS |
+| [Setup local](./setup.md) | Postgres, Redis, MinIO, migrate, seed e API |
+| [Arquitetura](./arquitetura.md) | Stack, pastas, módulos e domínio Prisma |
+| [Clients](./clients.md) | Mobile vs web, roles, superfícies e CORS |
 | [Convenções](./convencoes.md) | Padrões de API, auth, erros, paginação |
 | [E-mails](./emails.md) | Templates Resend + marcador BV |
 | [Platform admin](./platform-admin.md) | KYC, logs, status Railway/GitLab |
@@ -23,26 +24,40 @@ API REST compartilhada pelo **mobile (atleta)**, pelo **web (site + painel do or
 
 ## Status atual
 
-**Em uso (além da fundação):**
+### Em produção de desenvolvimento (implementado)
 
-- NestJS + Prisma + PostgreSQL + Redis (Docker) + MinIO (dev)
-- Auth local JWT (register / login / refresh / logout / me)
-- Módulo `organizer` operacional (eventos, KYC org, inscritos, check-in, cupons, financeiro, campanhas)
-- Módulo `platform-admin` (KYC review, admins, logs, status externos)
-- Templates de e-mail gerenciáveis (`/admin/emails`)
-- Throttle com Redis quando `REDIS_URL` estiver definido
-- Observabilidade: `x-request-id`, logs HTTP, `SystemLog` persistido, health/ready
-- Cron de monitoramento externo (Railway + GitLab) a cada 5 minutos
+| Área | O que cobre |
+|------|-------------|
+| Fundação | NestJS + Prisma + PostgreSQL + Redis + MinIO (dev), Helmet, CORS, throttle, `x-request-id`, health/ready |
+| Auth | Register / login / refresh / logout / logout-all / me (JWT) |
+| Atleta | Users, onboarding, settings, events (lista/featured/calendar/nearby/detail/route/distances) |
+| Inscrição + pagamento | Registrations + payments (quote, cupom, checkout sandbox, status, webhook) |
+| Treinos + XP | Workouts (biblioteca, semana, histórico, sessão start/finish), gamification (`/me`, achievements) |
+| Comunidade (parcial) | `GET /athletes`, `GET /athletes/:id`, `GET /ranking` |
+| Organizador | Org, KYC, eventos, inscritos, check-in, cupons, financeiro, campanhas |
+| Platform admin | KYC review, admins, logs, status externos, templates de e-mail |
+| Observabilidade | `SystemLog`, cron Railway/GitLab a cada 5 min |
 
-**Ainda stub / parcial:** mídia (upload MinIO), push de campanhas, partes athlete/community/payments avançadas.
+### Ainda stub / parcial
+
+| Área | Rotas / notas |
+|------|----------------|
+| Auth avançado | phone register, OTP real, social Google/Apple, reset-password |
+| Comunidade | feed, clubs, chats |
+| Outros | notifications, search, media upload, content (help/terms/privacy) |
+| Campanhas | e-mail Resend ok; push ainda sem provedor |
 
 ---
 
-## Próximos documentos sugeridos
+## Contas seed (dev)
 
-- `docs/auth.md`
-- `docs/events.md`
-- `docs/payments.md`
-- `docs/registrations.md`
-- `docs/organizer.md`
-- `docs/adr/`
+Após `npm run prisma:seed`:
+
+| E-mail | Senha | Role |
+|--------|-------|------|
+| `atleta@bora.com` | `123456` | ATHLETE |
+| `marina@boraeventos.com` | `bora1234` | ORGANIZER (KYC aprovado) |
+| `kyc.pendente@boraeventos.com` | `bora1234` | ORGANIZER (KYC em análise) |
+| `admin@admin.com` | `admin123` | ADMIN |
+
+Cupons seed: `BORA10`, `MEIA20`.

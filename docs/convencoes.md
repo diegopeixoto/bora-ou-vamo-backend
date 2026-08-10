@@ -1,6 +1,7 @@
 # Convenções
 
-Referência operacional. Catálogo completo de rotas: seção 7 do [`planejamento-backend.md`](../planejamento-backend.md).
+Referência operacional. Catálogo de planejamento: [`planejamento-backend.md`](../planejamento-backend.md).  
+Contrato vivo das rotas: Swagger em `/docs` (fonte de verdade do que está implementado).
 
 ## API
 
@@ -63,7 +64,7 @@ Antes do merge de uma feature:
 - [ ] Query DTOs com `@Query()` quando houver filtros/paginação
 - [ ] Spec acessível em `/docs` e `/docs/json`
 
-Contratos tipados já cobrem auth, events, registrations, payments, organizer e demais stubs atuais.
+Contratos tipados cobrem auth, users, onboarding, settings, events, registrations, payments, workouts, gamification, athletes/ranking, organizer e admin. Stubs restantes também expõem shape no Swagger.
 
 ## Contrato de erro
 
@@ -100,6 +101,6 @@ Detalhes: [`platform-admin.md`](./platform-admin.md).
 
 1. Implementar Controller + Service (+ DTOs).
 2. Garantir tags/decorators Swagger.
-3. Criar `docs/<modulo>.md` com fluxo, regras e exemplos.
-4. Atualizar o índice em [`README.md`](./README.md).
+3. Atualizar [`clients.md`](./clients.md) / [`arquitetura.md`](./arquitetura.md) com o status do módulo.
+4. Atualizar o índice/status em [`README.md`](./README.md).
 5. Se a rota não existir no planejamento, atualizar `planejamento-backend.md` primeiro.

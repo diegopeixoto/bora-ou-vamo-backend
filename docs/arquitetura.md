@@ -47,6 +47,7 @@ src/
 prisma/
   schema.prisma
   migrations/
+  seed.ts
 docker-compose.yml
 ```
 
@@ -61,27 +62,27 @@ Infra       →  e-mail, storage, status externos
 
 ## Módulos atuais
 
-| Módulo | Pasta | Tags Swagger / notas |
-|--------|-------|----------------------|
-| Health | `modules/health` | `health` — liveness + ready (DB/Redis) |
-| Auth | `modules/auth` | `auth` |
-| Onboarding | `modules/onboarding` | `onboarding` |
-| Users | `modules/users` | `users` |
-| Settings | `modules/settings` | `settings` |
-| Events | `modules/events` | `events` |
-| Organizer | `modules/organizer` | `organizations`, `organizer-*` |
-| Platform admin | `modules/platform-admin` | KYC, admins, logs, status |
-| System logs | `modules/system-logs` | persistência `SystemLog` (global) |
-| Email | `modules/email` | `admin/emails` |
-| Search | `modules/search` | `search` |
-| Registrations | `modules/registrations` | `registrations` |
-| Payments | `modules/payments` | `payments` |
-| Workouts | `modules/workouts` | `workouts` |
-| Community | `modules/community` | `feed`, `athletes`, `ranking`, `clubs`, `chats` |
-| Gamification | `modules/gamification` | `gamification` |
-| Notifications | `modules/notifications` | stub |
-| Media | `modules/media` | stub |
-| Content | `modules/content` | `content` |
+| Módulo | Pasta | Status | Notas |
+|--------|-------|--------|-------|
+| Health | `modules/health` | implementado | liveness + ready (DB/Redis) |
+| Auth | `modules/auth` | parcial | JWT ok; OTP/social/reset stub |
+| Onboarding | `modules/onboarding` | implementado | modalities, goal, complete |
+| Users | `modules/users` | implementado | `GET/PATCH /users/me` |
+| Settings | `modules/settings` | implementado | app / notifications / privacy |
+| Events | `modules/events` | implementado | público + calendar/nearby/route |
+| Registrations | `modules/registrations` | implementado | CRUD inscrição + cancel |
+| Payments | `modules/payments` | implementado | quote, cupom, checkout, webhook |
+| Workouts | `modules/workouts` | implementado | biblioteca + sessões |
+| Gamification | `modules/gamification` | implementado | XP + conquistas |
+| Community | `modules/community` | parcial | athletes + ranking ok; feed/clubs/chats stub |
+| Organizer | `modules/organizer` | implementado | org, eventos, check-in, finance, cupons, campanhas |
+| Platform admin | `modules/platform-admin` | implementado | KYC, admins, logs, status |
+| System logs | `modules/system-logs` | implementado | via `GET /admin/logs` |
+| Email | `modules/email` | implementado | templates admin + Resend |
+| Search | `modules/search` | stub | |
+| Notifications | `modules/notifications` | stub | |
+| Media | `modules/media` | stub | |
+| Content | `modules/content` | stub | help/terms/privacy |
 
 ## Segurança e observabilidade no bootstrap
 
@@ -97,20 +98,24 @@ Infra       →  e-mail, storage, status externos
 
 ## Domínio Prisma (destaques)
 
-Além de User/Org/Event/Registration/Payment:
+**Core:** `User`, `Profile`, `UserPrefs`, `Session`, `UserAuthProvider`
 
-- `EmailTemplate` — templates editáveis no admin
-- `SystemLog` — logs/auditoria/monitor (`INFO` \| `WARN` \| `ERROR`)
-- Índices de listagem em Event, Registration, Coupon, Campaign, Organization (KYC)
+**Org / evento:** `Organization`, `OrganizationMember`, `OrganizationBankAccount`, `Event`, `EventDistance`, `EventLot`, `EventRoute`, `Coupon`, `Campaign`, `EventPayout`
 
-## Fases
+**Inscrição / pagamento:** `Registration`, `Payment`, `SavedPaymentMethod`
+
+**Treinos / XP:** `Workout`, `WorkoutExercise`, `WorkoutSession`, `UserStats`, `Achievement`, `UserAchievement`, `XpLedger`
+
+**Ops:** `EmailTemplate`, `SystemLog`
+
+## Fases (planejamento)
 
 Ver seção 12 de [`planejamento-backend.md`](../planejamento-backend.md).
 
-| Fase | Foco |
-|------|------|
-| 0 | Fundação |
-| 1 | Users, Events, Registrations, Payments (em andamento no organizer/web) |
-| 2 | Workouts + Gamificação |
-| 3 | Comunidade + Chat |
-| 4 | LGPD, outbox, observabilidade avançada (Sentry/OTel) |
+| Fase | Foco | Situação |
+|------|------|----------|
+| 0 | Fundação | feita |
+| 1 | Users, Events, Registrations, Payments (+ organizer) | feita |
+| 2 | Workouts + Gamificação | feita |
+| 3 | Comunidade + Chat | parcial (athletes/ranking); feed/clubs/chats pendente |
+| 4 | LGPD, outbox, observabilidade avançada (Sentry/OTel) | pendente |
