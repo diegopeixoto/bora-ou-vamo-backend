@@ -1,0 +1,30 @@
+export default () => ({
+  NODE_ENV: process.env.NODE_ENV ?? 'development',
+  PORT: parseInt(process.env.PORT ?? '3000', 10),
+  DATABASE_URL: process.env.DATABASE_URL,
+  REDIS_URL: process.env.REDIS_URL,
+  JWT_ACCESS_SECRET: process.env.JWT_ACCESS_SECRET,
+  JWT_REFRESH_SECRET: process.env.JWT_REFRESH_SECRET,
+  JWT_ACCESS_TTL: process.env.JWT_ACCESS_TTL ?? '15m',
+  JWT_REFRESH_TTL: process.env.JWT_REFRESH_TTL ?? '30d',
+  CORS_ORIGINS: process.env.CORS_ORIGINS ?? '',
+  THROTTLE_TTL: parseInt(process.env.THROTTLE_TTL ?? '60000', 10),
+  THROTTLE_LIMIT: parseInt(process.env.THROTTLE_LIMIT ?? '100', 10),
+  SWAGGER_ENABLED: (process.env.SWAGGER_ENABLED ?? 'true') === 'true',
+  RESEND_API_KEY: process.env.RESEND_API_KEY ?? '',
+  RESEND_FROM_EMAIL:
+    process.env.RESEND_FROM_EMAIL ??
+    'Bora ou Vamo <noreply@updates.aquarela.email>',
+  S3_ENDPOINT: process.env.S3_ENDPOINT ?? '',
+  S3_REGION: process.env.S3_REGION ?? 'us-east-1',
+  S3_BUCKET: process.env.S3_BUCKET ?? '',
+  S3_ACCESS_KEY: process.env.S3_ACCESS_KEY ?? '',
+  S3_SECRET_KEY: process.env.S3_SECRET_KEY ?? '',
+  S3_FORCE_PATH_STYLE: (process.env.S3_FORCE_PATH_STYLE ?? 'true') === 'true',
+  S3_PUBLIC_URL: process.env.S3_PUBLIC_URL ?? '',
+  STATUS_RAILWAY_URL:
+    process.env.STATUS_RAILWAY_URL ?? 'https://api.railwaystatus.com/status',
+  STATUS_GITLAB_URL:
+    process.env.STATUS_GITLAB_URL ??
+    'https://api.status.io/1.0/status/5b36dc6502d06804c08349f7',
+});

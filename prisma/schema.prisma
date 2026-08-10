@@ -1,0 +1,526 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ATHLETE
+  ORGANIZER
+  ADMIN
+}
+
+enum AuthProvider {
+  LOCAL
+  GOOGLE
+  APPLE
+}
+
+enum OrgMemberRole {
+  OWNER
+  ADMIN
+  CHECK_IN
+  FINANCE
+}
+
+enum KycStatus {
+  DRAFT
+  IN_REVIEW
+  APPROVED
+  REJECTED
+}
+
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  CANCELLED
+  FINISHED
+}
+
+enum EventVisibility {
+  PUBLIC
+  LINK
+  PRIVATE
+}
+
+enum EventModality {
+  ROAD_RUN
+  TRAIL
+  CROSSFIT
+  FUNCTIONAL
+  CYCLING
+  SWIMMING
+}
+
+enum LotStatus {
+  SCHEDULED
+  ACTIVE
+  CLOSED
+}
+
+enum RegistrationStatus {
+  PENDING_PAYMENT
+  CONFIRMED
+  CANCELLED
+  COMPLETED
+  PAST
+}
+
+enum PaymentMethod {
+  PIX
+  CARD
+  BOLETO
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+  CANCELLED
+}
+
+enum CouponType {
+  PERCENT
+  FIXED
+}
+
+enum PayoutStatus {
+  SCHEDULED
+  PAID
+}
+
+enum CampaignChannel {
+  PUSH
+  EMAIL
+}
+
+enum SystemLogLevel {
+  INFO
+  WARN
+  ERROR
+}
+
+model User {
+  id              String    @id @default(uuid())
+  email           String    @unique
+  phone           String?
+  passwordHash    String?
+  role            Role      @default(ATHLETE)
+  emailVerifiedAt DateTime?
+  phoneVerifiedAt DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  providers              UserAuthProvider[]
+  profile                Profile?
+  prefs                  UserPrefs?
+  sessions               Session[]
+  organizationMemberships OrganizationMember[]
+  registrations          Registration[]
+  savedPaymentMethods    SavedPaymentMethod[]
+}
+
+model Session {
+  id               String    @id @default(uuid())
+  userId           String
+  refreshTokenHash String
+  deviceId         String?
+  userAgent        String?
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model UserAuthProvider {
+  id             String       @id @default(uuid())
+  userId         String
+  provider       AuthProvider
+  providerUserId String
+  createdAt      DateTime     @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerUserId])
+  @@index([userId])
+}
+
+model Profile {
+  id             String    @id @default(uuid())
+  userId         String    @unique
+  name           String
+  username       String    @unique
+  bio            String?
+  city           String?
+  birthDate      DateTime?
+  avatarUrl      String?
+  privateProfile Boolean   @default(false)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model UserPrefs {
+  id             String   @id @default(uuid())
+  userId         String   @unique
+  language       String   @default("pt-BR")
+  theme          String   @default("system")
+  units          String   @default("metric")
+  onboardingDone Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Organization {
+  id          String    @id @default(uuid())
+  name        String
+  cnpj        String    @unique
+  email       String
+  phone       String?
+  site        String?
+  description String?
+  logoUrl     String?
+  kycStatus   KycStatus @default(DRAFT)
+  kycRejectionReason String?
+  kycRejectedDocuments Json?
+  kycDocumentUrls    Json?
+  kycSubmittedAt     DateTime?
+  verifiedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  members      OrganizationMember[]
+  bankAccount  OrganizationBankAccount?
+  events       Event[]
+  coupons      Coupon[]
+  campaigns    Campaign[]
+  payouts      EventPayout[]
+
+  @@index([kycStatus, kycSubmittedAt])
+}
+
+model OrganizationMember {
+  id             String        @id @default(uuid())
+  organizationId String
+  userId         String
+  role           OrgMemberRole @default(ADMIN)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+}
+
+model OrganizationBankAccount {
+  id             String   @id @default(uuid())
+  organizationId String   @unique
+  bankName       String
+  agency         String
+  accountNumber  String
+  accountDigit   String?
+  holderName     String
+  holderDocument String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+}
+
+model Event {
+  id                   String          @id @default(uuid())
+  organizationId       String
+  slug                 String          @unique
+  title                String
+  description          String?
+  modality             EventModality
+  status               EventStatus     @default(DRAFT)
+  visibility           EventVisibility @default(PUBLIC)
+  startsAt             DateTime
+  startTime            String?
+  city                 String
+  state                String
+  place                String?
+  addressStart         String?
+  addressEnd           String?
+  latitude             Float?
+  longitude            Float?
+  coverUrl             String?
+  priceFromCents       Int             @default(0)
+  registrationOpensAt  DateTime?
+  registrationClosesAt DateTime?
+  passFeeToAthlete     Boolean         @default(false)
+  allowCoupons         Boolean         @default(true)
+  allowTransfer        Boolean         @default(false)
+  acceptPix            Boolean         @default(true)
+  acceptCard           Boolean         @default(true)
+  acceptBoleto         Boolean         @default(false)
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+  deletedAt            DateTime?
+
+  organization  Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  distances     EventDistance[]
+  lots          EventLot[]
+  route         EventRoute?
+  registrations Registration[]
+  coupons       Coupon[]
+  payout        EventPayout?
+  campaigns     Campaign[]
+
+  @@index([startsAt, city, status])
+  @@index([organizationId, status])
+  @@index([organizationId, createdAt])
+}
+
+model EventDistance {
+  id             String   @id @default(uuid())
+  eventId        String
+  label          String
+  distanceKm     Float?
+  priceCents     Int
+  totalVacancies Int?
+  /// Pontos de referência a cada 1 km: [{ km, name, lat, lng }]
+  waypoints      Json?
+  /// Polyline do trajeto: [{ lat, lng }]
+  coordinates    Json?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  event         Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  registrations Registration[]
+
+  @@index([eventId])
+}
+
+model EventLot {
+  id             String    @id @default(uuid())
+  eventId        String
+  number         Int
+  name           String?
+  priceCents     Int
+  startsAt       DateTime?
+  endsAt         DateTime?
+  totalVacancies Int?
+  soldCount      Int       @default(0)
+  status         LotStatus @default(SCHEDULED)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  event         Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  registrations Registration[]
+
+  @@unique([eventId, number])
+  @@index([eventId, status])
+}
+
+model EventRoute {
+  id               String   @id @default(uuid())
+  eventId          String   @unique
+  distanceLabel    String?
+  elevationGain    String?
+  eta              String?
+  startLabel       String?
+  endLabel         String?
+  gpxUrl           String?
+  polyline         String?
+  elevationProfile Json?
+  coordinates      Json?
+  /// Pontos de referência a cada 1 km do percurso principal
+  waypoints        Json?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+}
+
+model Registration {
+  id                 String             @id @default(uuid())
+  userId             String
+  eventId            String
+  distanceId         String?
+  lotId              String?
+  status             RegistrationStatus @default(PENDING_PAYMENT)
+  qrCode             String             @unique
+  bib                String?
+  kitInfo            String?
+  pricePaidCents     Int                @default(0)
+  emergencyName      String?
+  emergencyPhone     String?
+  emergencyRelation  String?
+  checkedInAt        DateTime?
+  paidAt             DateTime?
+  cancelledAt        DateTime?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  user     User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event    Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  distance EventDistance? @relation(fields: [distanceId], references: [id], onDelete: SetNull)
+  lot      EventLot?      @relation(fields: [lotId], references: [id], onDelete: SetNull)
+  payment  Payment?
+
+  @@index([userId, status])
+  @@index([eventId, status])
+  @@index([eventId, checkedInAt])
+  @@index([eventId, createdAt])
+  @@index([eventId, bib])
+}
+
+model Payment {
+  id               String        @id @default(uuid())
+  registrationId   String        @unique
+  method           PaymentMethod
+  status           PaymentStatus @default(PENDING)
+  amountCents      Int
+  feeCents         Int           @default(0)
+  discountCents    Int           @default(0)
+  gatewayProvider  String?
+  gatewayPaymentId String?
+  idempotencyKey   String        @unique
+  pixPayload       String?
+  boletoUrl        String?
+  boletoBarcode    String?
+  couponId         String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  registration Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  coupon       Coupon?      @relation(fields: [couponId], references: [id], onDelete: SetNull)
+
+  @@index([status])
+}
+
+model Coupon {
+  id             String     @id @default(uuid())
+  organizationId String?
+  eventId        String?
+  code           String     @unique
+  type           CouponType
+  value          Int
+  maxUses        Int?
+  usedCount      Int        @default(0)
+  startsAt       DateTime?
+  expiresAt      DateTime?
+  active         Boolean    @default(true)
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  event        Event?        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  payments     Payment[]
+
+  @@index([organizationId])
+  @@index([organizationId, createdAt])
+  @@index([eventId])
+}
+
+model SavedPaymentMethod {
+  id           String   @id @default(uuid())
+  userId       String
+  brand        String
+  last4        String
+  holder       String
+  gatewayToken String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model EventPayout {
+  id             String       @id @default(uuid())
+  organizationId String
+  eventId        String       @unique
+  grossCents     Int
+  feesCents      Int
+  netCents       Int
+  status         PayoutStatus @default(SCHEDULED)
+  scheduledFor   DateTime?
+  paidAt         DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  event        Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, status])
+}
+
+model Campaign {
+  id             String          @id @default(uuid())
+  organizationId String
+  eventId        String?
+  subject        String
+  body           String
+  channel        CampaignChannel
+  audience       String
+  scheduledFor   DateTime?
+  sentAt         DateTime?
+  totalSent      Int             @default(0)
+  deliveryRate   Float?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  event        Event?       @relation(fields: [eventId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@index([organizationId, createdAt])
+  @@index([sentAt, scheduledFor])
+}
+
+model EmailTemplate {
+  id          String   @id @default(uuid())
+  key         String   @unique
+  name        String
+  description String?
+  subject     String
+  bodyHtml    String
+  variables   Json
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model SystemLog {
+  id          String         @id @default(uuid())
+  level       SystemLogLevel @default(INFO)
+  category    String
+  action      String?
+  message     String
+  requestId   String?
+  method      String?
+  path        String?
+  statusCode  Int?
+  actorUserId String?
+  actorEmail  String?
+  ip          String?
+  resource    String?
+  resourceId  String?
+  metadata    Json?
+  createdAt   DateTime       @default(now())
+
+  @@index([createdAt])
+  @@index([level, createdAt])
+  @@index([category, createdAt])
+  @@index([requestId])
+  @@index([ip, createdAt])
+}
