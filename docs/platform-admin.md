@@ -3,34 +3,98 @@
 Rotas sob `/api/v1/admin/*` com `@AuthRoles(Role.ADMIN)`.  
 UI: `bora-ou-vamo-web` → `/admin/*`.
 
-## Telas web
+Todas as listagens usam paginação (`page` / `limit`) com resposta `{ data, meta }` quando aplicável.
 
-| Rota UI | Função |
-|---------|--------|
-| `/admin/kyc` | Análise de KYC de organizações |
-| `/admin/emails` | Templates de e-mail |
-| `/admin/logs` | Logs HTTP, auditoria e monitor |
-| `/admin/status` | Status da API, Railway e GitLab |
-| `/admin/admins` | Cadastro de usuários ADMIN |
+---
 
-Todas as listagens usam paginação (`page` / `limit`) com resposta `{ data, meta }`.
+## Visão geral e busca
+
+| Método | Rota | Função |
+|--------|------|--------|
+| `GET` | `/admin/overview` | KPIs, filas KYC, receita, atividade recente |
+| `GET` | `/admin/search?q=` | Busca global (orgs, eventos, pedidos) |
+
+---
+
+## Operação
+
+| Método | Rota | Função |
+|--------|------|--------|
+| `GET` | `/admin/organizadores` | Lista orgs (`status`, `q`) |
+| `GET` | `/admin/organizadores/:id` | Detalhe + métricas |
+| `POST` | `/admin/organizadores/:id/suspend` | Suspende org (`reason`) |
+| `POST` | `/admin/organizadores/:id/unsuspend` | Remove suspensão |
+| `PATCH` | `/admin/organizadores/:id/fee` | Taxa plataforma `%` |
+| `GET` | `/admin/eventos` | Eventos da plataforma |
+| `GET` | `/admin/inscricoes` | Inscrições / pedidos |
+| `GET` | `/admin/kyc` | Fila KYC |
+| `POST` | `/admin/kyc/:organizationId/approve` | Aprova KYC (opcional `platformFeePercent`) |
+| `POST` | `/admin/kyc/:organizationId/reject` | Reprova KYC |
+
+Organização suspensa **não consegue login** como organizador.
+
+---
+
+## Financeiro
+
+| Método | Rota | Função |
+|--------|------|--------|
+| `GET` | `/admin/financeiro?groupBy=organization\|event` | GMV / taxas |
+| `GET` | `/admin/repasses` | Lista repasses |
+| `POST` | `/admin/repasses/:id/release` | Libera repasse |
+| `POST` | `/admin/repasses/:id/block` | Bloqueia (`reason`) → `PayoutStatus.BLOCKED` |
+| `GET` | `/admin/disputas` | Disputas / estornos |
+| `PATCH` | `/admin/disputas/:id` | Status + `note` |
+| `GET` | `/admin/suporte` | Tickets |
+| `PATCH` | `/admin/suporte/:id` | Status / prioridade / assignee |
+
+---
+
+## Sistema
+
+| Método | Rota | Função |
+|--------|------|--------|
+| `GET` | `/admin/emails` | Templates (módulo e-mail) |
+| `GET` | `/admin/logs` | Logs HTTP / audit / monitor |
+| `GET` | `/admin/status` | API + Railway + GitLab |
+| `GET` / `POST` | `/admin/users` | Listar / criar ADMIN |
+| `GET` / `PATCH` | `/admin/configuracoes` | Segurança da plataforma |
+
+---
+
+## Segurança (`PlatformSettings` + auth)
+
+Modelo singleton `PlatformSettings` (`id=default`):
+
+| Campo | Default schema | Efeito |
+|-------|----------------|--------|
+| `require2fa` | `true` | Flag para UI/enforço futuro de TOTP (`User.totpSecret` / `totpEnabledAt`) |
+| `sessionHours` | `8` | TTL do refresh token de **ADMIN** no login/refresh |
+| `lockoutAfterFailures` | `5` | Após N falhas → `User.lockedUntil` (+15 min) |
+| `adminEmailDomainOnly` | `true` | Restringe login/criação de admin ao domínio |
+| `adminEmailDomain` | `boraouvamo.com.br` | Domínio permitido |
+| `notifyNewDeviceEmail` | `false` | Flag reservada |
+
+Auditoria de login: tabela `LoginAttempt` (e-mail, IP, UA, sucesso).
+
+Seed local: `require2fa=false` e `adminEmailDomainOnly=false` para QA com `admin@admin.com`.
 
 ---
 
 ## KYC
 
 - `GET /admin/kyc?status=&page=&limit=`
-- `POST /admin/kyc/:organizationId/approve`
+- `POST /admin/kyc/:organizationId/approve` — body opcional `{ platformFeePercent }`
 - `POST /admin/kyc/:organizationId/reject`
 
-Reprovar/aprovar gera auditoria em `SystemLog` (`category=audit`) com ator, IP e metadata.
+Auditoria em `SystemLog` (`category=audit`) com ator, IP e metadata.
 
 ---
 
 ## Admins
 
 - `GET /admin/users?page=&limit=` → `{ data, meta }`
-- `POST /admin/users` → cria `User` com `role=ADMIN`
+- `POST /admin/users` → cria `User` com `role=ADMIN` (respeita domínio se `adminEmailDomainOnly`)
 
 ---
 
@@ -41,16 +105,8 @@ Reprovar/aprovar gera auditoria em `SystemLog` (`category=audit`) com ator, IP e
 | Origem | `category` | Nível | Conteúdo |
 |--------|------------|-------|----------|
 | `HttpExceptionFilter` (status ≥ 400) | `http` | WARN / ERROR | rota, status, message, requestId, user, IP |
-| Ações admin (KYC, criar admin) | `audit` | INFO | ação, recurso, ator, IP |
+| Ações admin (KYC, suspend, fee, payout, etc.) | `audit` | INFO | ação, recurso, ator, IP |
 | Cron de status externo | `monitor` | INFO / WARN / ERROR | mudança de status Railway/GitLab/API |
-
-### Campos relevantes
-
-- `level`: `INFO` \| `WARN` \| `ERROR`
-- `actorUserId` / `actorEmail`
-- `ip` (via `x-forwarded-for` / `x-real-ip` / `req.ip`; `trust proxy` habilitado)
-- `requestId`, `method`, `path`, `statusCode`
-- `metadata` (JSON)
 
 ### API
 
@@ -58,67 +114,25 @@ Reprovar/aprovar gera auditoria em `SystemLog` (`category=audit`) com ator, IP e
 GET /admin/logs?page=1&limit=30&level=ERROR&category=http&q=texto
 ```
 
-Filtros: `level`, `category` (`http` \| `audit` \| `monitor`), `q` (mensagem, path, requestId, e-mail, IP).
-
 ---
 
 ## Status externos
-
-### API
 
 ```
 GET /admin/status
 ```
 
-Retorna snapshot:
+Cron a cada **5 minutos**. Variáveis: `STATUS_RAILWAY_URL`, `STATUS_GITLAB_URL`.
 
-```json
-{
-  "overall": "up",
-  "checkedAt": "2026-08-10T12:00:00.000Z",
-  "services": [
-    {
-      "id": "api",
-      "name": "API Bora ou Vamo",
-      "provider": "internal",
-      "status": "up",
-      "detail": "database=up; redis=up",
-      "latencyMs": 12,
-      "checkedAt": "...",
-      "statusPageUrl": null
-    },
-    {
-      "id": "railway",
-      "name": "Railway",
-      "status": "up",
-      "statusPageUrl": "https://status.railway.com"
-    },
-    {
-      "id": "gitlab",
-      "name": "GitLab",
-      "status": "up",
-      "statusPageUrl": "https://status.gitlab.com"
-    }
-  ]
-}
-```
+---
 
-Status possíveis por serviço: `up` \| `degraded` \| `down` \| `unknown`.
+## Modelos Prisma (ops)
 
-### Endpoints consultados (env)
-
-| Variável | Default |
-|----------|---------|
-| `STATUS_RAILWAY_URL` | `https://api.railwaystatus.com/status` |
-| `STATUS_GITLAB_URL` | `https://api.status.io/1.0/status/5b36dc6502d06804c08349f7` |
-
-> Não usar `status.railway.app/api/v2/...` nem `status.gitlab.com/api/v2/...` — retornam HTML/404.
-
-### Cron
-
-A cada **5 minutos** o backend reconsulta os serviços. Mudança de estado gera `SystemLog` em `category=monitor`.
-
-A UI em `/admin/status` atualiza a cada **1 minuto** e exibe **Última atualização** (data/hora) no topo e em cada card.
+- `Organization.platformFeePercent`, `suspendedAt`, `suspendReason`
+- `EventPayout.blockedReason` + `PayoutStatus.BLOCKED`
+- `Dispute`, `SupportTicket`
+- `PlatformSettings`, `LoginAttempt`
+- Campos de segurança em `User` (TOTP, lockout, lastLogin*)
 
 ---
 
@@ -127,4 +141,4 @@ A UI em `/admin/status` atualiza a cada **1 minuto** e exibe **Última atualiza�
 | Rota | Uso |
 |------|-----|
 | `GET /api/v1/health` | Liveness |
-| `GET /api/v1/health/ready` | DB + Redis (`up` / `down` / `skipped`) |
+| `GET /api/v1/health/ready` | DB + Redis |

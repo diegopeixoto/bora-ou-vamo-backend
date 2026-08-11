@@ -3,11 +3,17 @@ import { EmailModule } from '../email/email.module';
 import { HealthModule } from '../health/health.module';
 import { ExternalStatusService } from './external-status.service';
 import { PlatformAdminController } from './platform-admin.controller';
+import { PlatformAdminOpsService } from './platform-admin-ops.service';
 import { PlatformAdminService } from './platform-admin.service';
 
 @Module({
   imports: [EmailModule, HealthModule],
   controllers: [PlatformAdminController],
-  providers: [PlatformAdminService, ExternalStatusService],
+  providers: [
+    PlatformAdminService,
+    PlatformAdminOpsService,
+    ExternalStatusService,
+  ],
+  exports: [PlatformAdminOpsService],
 })
 export class PlatformAdminModule {}

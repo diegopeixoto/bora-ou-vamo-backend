@@ -48,6 +48,7 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 import { SocialLoginDto } from './dto/social-login.dto';
 import { AuthCookiesInterceptor } from './interceptors/auth-cookies.interceptor';
 import { AuthenticatedUser } from './types/auth.types';
+import { extractClientIp } from '../../common/utils/client-ip';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -111,8 +112,11 @@ export class AuthController {
   @ApiOperation({ summary: 'Login com e-mail e senha' })
   @ApiOkResponse({ type: AuthTokensResponseDto })
   @ApiUnauthorizedResponse({ description: 'Credenciais inválidas' })
-  login(@Body() dto: LoginDto) {
-    return this.authService.login(dto);
+  login(@Body() dto: LoginDto, @Req() req: Request) {
+    return this.authService.login(dto, {
+      ip: extractClientIp(req),
+      userAgent: req.headers['user-agent'] ?? null,
+    });
   }
 
   @Post('social/google')

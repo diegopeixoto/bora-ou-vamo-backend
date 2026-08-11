@@ -19,11 +19,33 @@ async function bootstrap() {
   app.use(cookieParser());
 
   const corsOrigins = configService.get<string>('CORS_ORIGINS', '');
+  const allowedOrigins = corsOrigins
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  const isDev = configService.get<string>('NODE_ENV') !== 'production';
+
   app.enableCors({
-    origin: corsOrigins
-      .split(',')
-      .map((origin) => origin.trim())
-      .filter(Boolean),
+    origin: (origin, callback) => {
+      if (!origin) {
+        callback(null, true);
+        return;
+      }
+      if (allowedOrigins.includes(origin)) {
+        callback(null, true);
+        return;
+      }
+      if (
+        isDev &&
+        /^https:\/\/[a-z0-9-]+\.(ngrok-free\.app|ngrok\.app|ngrok\.io)$/i.test(
+          origin,
+        )
+      ) {
+        callback(null, true);
+        return;
+      }
+      callback(null, false);
+    },
     credentials: true,
   });
 

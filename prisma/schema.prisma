@@ -91,6 +91,31 @@ enum CouponType {
 enum PayoutStatus {
   SCHEDULED
   PAID
+  BLOCKED
+}
+
+enum DisputeStatus {
+  OPEN
+  IN_REVIEW
+  RESOLVED
+}
+
+enum SupportTicketStatus {
+  OPEN
+  IN_PROGRESS
+  CLOSED
+}
+
+enum SupportChannel {
+  EMAIL
+  CHAT
+  APP
+}
+
+enum SupportPriority {
+  LOW
+  MEDIUM
+  HIGH
 }
 
 enum CampaignChannel {
@@ -112,6 +137,13 @@ model User {
   role            Role      @default(ATHLETE)
   emailVerifiedAt DateTime?
   phoneVerifiedAt DateTime?
+  totpSecret      String?
+  totpEnabledAt   DateTime?
+  failedLoginCount Int      @default(0)
+  lockedUntil     DateTime?
+  lastLoginAt     DateTime?
+  lastLoginIp     String?
+  lastLoginUserAgent String?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
   deletedAt       DateTime?
@@ -127,6 +159,7 @@ model User {
   stats                  UserStats?
   achievements           UserAchievement[]
   xpLedger               XpLedger[]
+  assignedSupportTickets SupportTicket[] @relation("SupportAssignee")
 }
 
 model Session {
@@ -210,6 +243,9 @@ model Organization {
   kycDocumentUrls    Json?
   kycSubmittedAt     DateTime?
   verifiedAt  DateTime?
+  platformFeePercent Decimal @default(8.00) @db.Decimal(5, 2)
+  suspendedAt DateTime?
+  suspendReason String?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
@@ -220,8 +256,11 @@ model Organization {
   coupons      Coupon[]
   campaigns    Campaign[]
   payouts      EventPayout[]
+  disputes     Dispute[]
+  supportTickets SupportTicket[]
 
   @@index([kycStatus, kycSubmittedAt])
+  @@index([suspendedAt])
 }
 
 model OrganizationMember {
@@ -467,6 +506,7 @@ model EventPayout {
   status         PayoutStatus @default(SCHEDULED)
   scheduledFor   DateTime?
   paidAt         DateTime?
+  blockedReason  String?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
@@ -474,6 +514,7 @@ model EventPayout {
   event        Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
 
   @@index([organizationId, status])
+  @@index([status, scheduledFor])
 }
 
 model Campaign {
@@ -535,6 +576,79 @@ model SystemLog {
   @@index([category, createdAt])
   @@index([requestId])
   @@index([ip, createdAt])
+}
+
+model PlatformSettings {
+  id                     String   @id @default("default")
+  require2fa             Boolean  @default(true)
+  sessionHours           Int      @default(8)
+  lockoutAfterFailures   Int      @default(5)
+  adminEmailDomainOnly   Boolean  @default(true)
+  adminEmailDomain       String   @default("boraouvamo.com.br")
+  notifyNewDeviceEmail   Boolean  @default(false)
+  updatedAt              DateTime @updatedAt
+  createdAt              DateTime @default(now())
+}
+
+model LoginAttempt {
+  id        String   @id @default(uuid())
+  email     String
+  ip        String?
+  userAgent String?
+  success   Boolean
+  createdAt DateTime @default(now())
+
+  @@index([email, createdAt])
+  @@index([ip, createdAt])
+}
+
+model Dispute {
+  id               String        @id @default(uuid())
+  organizationId   String?
+  eventId          String?
+  registrationId   String?
+  paymentId        String?
+  athleteUserId    String?
+  orderCode        String
+  athleteName      String
+  eventTitle       String
+  reason           String
+  amountCents      Int
+  status           DisputeStatus @default(OPEN)
+  resolutionNote   String?
+  openedAt         DateTime      @default(now())
+  resolvedAt       DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+
+  @@index([status, openedAt])
+  @@index([organizationId])
+  @@index([orderCode])
+}
+
+model SupportTicket {
+  id             String              @id @default(uuid())
+  subject        String
+  fromName       String
+  fromEmail      String?
+  organizationId String?
+  channel        SupportChannel      @default(EMAIL)
+  priority       SupportPriority     @default(MEDIUM)
+  status         SupportTicketStatus @default(OPEN)
+  body           String?
+  assignedAdminId String?
+  closedAt       DateTime?
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  organization  Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  assignedAdmin User?         @relation("SupportAssignee", fields: [assignedAdminId], references: [id], onDelete: SetNull)
+
+  @@index([status, updatedAt])
+  @@index([priority, status])
+  @@index([organizationId])
 }
 
 model Workout {

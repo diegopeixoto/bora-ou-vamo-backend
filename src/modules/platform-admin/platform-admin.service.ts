@@ -109,6 +109,7 @@ export class PlatformAdminService {
     organizationId: string,
     actor?: AuthenticatedUser,
     ip?: string | null,
+    platformFeePercent?: number,
   ) {
     const org = await this.prisma.organization.findFirst({
       where: { id: organizationId, deletedAt: null },
@@ -122,6 +123,11 @@ export class PlatformAdminService {
       throw new BadRequestException('Organização não está em análise');
     }
 
+    const fee =
+      platformFeePercent !== undefined && platformFeePercent !== null
+        ? platformFeePercent
+        : undefined;
+
     const updated = await this.prisma.organization.update({
       where: { id: organizationId },
       data: {
@@ -129,6 +135,7 @@ export class PlatformAdminService {
         kycRejectionReason: null,
         kycRejectedDocuments: Prisma.DbNull,
         verifiedAt: new Date(),
+        ...(fee !== undefined ? { platformFeePercent: fee } : {}),
       },
     });
 
@@ -144,7 +151,10 @@ export class PlatformAdminService {
       ip: ip ?? null,
       resource: 'Organization',
       resourceId: organizationId,
-      metadata: { organizationName: org.name },
+      metadata: {
+        organizationName: org.name,
+        platformFeePercent: fee ?? Number(updated.platformFeePercent),
+      },
     });
 
     return {
@@ -153,6 +163,7 @@ export class PlatformAdminService {
       verifiedAt: updated.verifiedAt?.toISOString() ?? null,
       kycRejectionReason: null,
       kycRejectedDocuments: [],
+      platformFeePercent: Number(updated.platformFeePercent),
     };
   }
 
@@ -243,6 +254,19 @@ export class PlatformAdminService {
     ip?: string | null,
   ) {
     const email = dto.email.toLowerCase().trim();
+    const settings = await this.prisma.platformSettings.findUnique({
+      where: { id: 'default' },
+    });
+
+    if (settings?.adminEmailDomainOnly) {
+      const domain = settings.adminEmailDomain.toLowerCase().replace(/^@/, '');
+      if (!email.endsWith(`@${domain}`)) {
+        throw new BadRequestException(
+          `Admins só podem usar e-mail @${domain}`,
+        );
+      }
+    }
+
     const existing = await this.prisma.user.findUnique({ where: { email } });
 
     if (existing) {

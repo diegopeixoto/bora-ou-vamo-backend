@@ -105,3 +105,17 @@ npm run start:dev
 Cupons: `BORA10` (10%), `MEIA20`.
 
 O seed do atleta demo inclui stats/XP, sessões de treino, conquistas e eventos públicos extras para popular ranking e calendário.
+
+## Acesso externo com ngrok (dev)
+
+Para liberar o **web** (e a API via proxy `/backend`) sem hospedagem:
+
+1. Suba Postgres/Redis (`docker compose up -d`) e a API (`npm run start:dev`) na porta `3000`
+2. Suba o Next em `http://localhost:3001`
+3. Tunel:
+
+```bash
+ngrok http 3001
+```
+
+Em `NODE_ENV=development`, origens `*.ngrok-free.app` / `*.ngrok.app` já são aceitas no CORS da API.

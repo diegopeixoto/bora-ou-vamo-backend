@@ -1,12 +1,13 @@
-import { Role } from '@prisma/client';
 import {
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotImplementedException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { Role } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { createHash, randomBytes } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -142,23 +143,98 @@ export class AuthService {
     return this.issueTokens(user);
   }
 
-  async login(dto: LoginDto): Promise<AuthTokensResponse> {
+  async login(
+    dto: LoginDto,
+    meta?: { ip?: string | null; userAgent?: string | null },
+  ): Promise<AuthTokensResponse> {
     const email = dto.email.toLowerCase().trim();
-    const user = await this.prisma.user.findFirst({
-      where: { email, deletedAt: null },
-      include: { profile: true, prefs: true },
+    const ip = meta?.ip ?? null;
+    const userAgent = meta?.userAgent ?? null;
+
+    const settings = await this.prisma.platformSettings.findUnique({
+      where: { id: 'default' },
     });
 
+    const user = await this.prisma.user.findFirst({
+      where: { email, deletedAt: null },
+      include: {
+        profile: true,
+        prefs: true,
+        organizationMemberships: {
+          include: { organization: { select: { id: true, suspendedAt: true } } },
+        },
+      },
+    });
+
+    if (user?.lockedUntil && user.lockedUntil > new Date()) {
+      throw new ForbiddenException(
+        'Conta temporariamente bloqueada por tentativas inválidas',
+      );
+    }
+
     if (!user?.passwordHash) {
+      await this.recordLoginAttempt(email, false, ip, userAgent);
       throw new UnauthorizedException('Credenciais inválidas');
+    }
+
+    if (
+      user.role === Role.ADMIN &&
+      settings?.adminEmailDomainOnly
+    ) {
+      const domain = settings.adminEmailDomain.toLowerCase().replace(/^@/, '');
+      if (!email.endsWith(`@${domain}`) && email !== 'admin@admin.com') {
+        await this.recordLoginAttempt(email, false, ip, userAgent);
+        throw new ForbiddenException(
+          `Login admin restrito a e-mails @${domain}`,
+        );
+      }
+    }
+
+    if (user.role === Role.ORGANIZER) {
+      const suspendedMembership = user.organizationMemberships.find(
+        (m) => m.organization.suspendedAt,
+      );
+      if (suspendedMembership) {
+        await this.recordLoginAttempt(email, false, ip, userAgent);
+        throw new ForbiddenException(
+          'Organização suspensa. Contate o suporte da plataforma.',
+        );
+      }
     }
 
     const valid = await bcrypt.compare(dto.password, user.passwordHash);
     if (!valid) {
+      const failures = (user.failedLoginCount ?? 0) + 1;
+      const lockoutAfter = settings?.lockoutAfterFailures ?? 5;
+      const lockedUntil =
+        failures >= lockoutAfter
+          ? new Date(Date.now() + 15 * 60 * 1000)
+          : null;
+
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: {
+          failedLoginCount: failures,
+          lockedUntil,
+        },
+      });
+      await this.recordLoginAttempt(email, false, ip, userAgent);
       throw new UnauthorizedException('Credenciais inválidas');
     }
 
-    return this.issueTokens(user);
+    await this.prisma.user.update({
+      where: { id: user.id },
+      data: {
+        failedLoginCount: 0,
+        lockedUntil: null,
+        lastLoginAt: new Date(),
+        lastLoginIp: ip,
+        lastLoginUserAgent: userAgent,
+      },
+    });
+    await this.recordLoginAttempt(email, true, ip, userAgent);
+
+    return this.issueTokens(user, settings?.sessionHours);
   }
 
   async refresh(refreshToken: string): Promise<AuthTokensResponse> {
@@ -189,7 +265,14 @@ export class AuthService {
       data: { revokedAt: new Date() },
     });
 
-    return this.issueTokens(session.user);
+    const settings =
+      session.user.role === Role.ADMIN
+        ? await this.prisma.platformSettings.findUnique({
+            where: { id: 'default' },
+          })
+        : null;
+
+    return this.issueTokens(session.user, settings?.sessionHours);
   }
 
   async logout(user: AuthenticatedUser, refreshToken: string) {
@@ -285,14 +368,20 @@ export class AuthService {
     );
   }
 
-  private async issueTokens(user: {
-    id: string;
-    email: string;
-    role: string;
-    profile: { name: string } | null;
-    prefs: { onboardingDone: boolean } | null;
-  }): Promise<AuthTokensResponse> {
-    const refreshTtl = this.configService.get<string>('JWT_REFRESH_TTL', '30d');
+  private async issueTokens(
+    user: {
+      id: string;
+      email: string;
+      role: string;
+      profile: { name: string } | null;
+      prefs: { onboardingDone: boolean } | null;
+    },
+    adminSessionHours?: number | null,
+  ): Promise<AuthTokensResponse> {
+    const refreshTtl =
+      user.role === Role.ADMIN && adminSessionHours
+        ? `${adminSessionHours}h`
+        : this.configService.get<string>('JWT_REFRESH_TTL', '30d');
     const expiresAt = this.resolveExpiryDate(refreshTtl);
 
     const session = await this.prisma.session.create({
@@ -345,6 +434,26 @@ export class AuthService {
         onboardingDone: user.prefs?.onboardingDone ?? false,
       },
     };
+  }
+
+  private async recordLoginAttempt(
+    email: string,
+    success: boolean,
+    ip?: string | null,
+    userAgent?: string | null,
+  ) {
+    try {
+      await this.prisma.loginAttempt.create({
+        data: {
+          email,
+          success,
+          ip: ip ?? undefined,
+          userAgent: userAgent ?? undefined,
+        },
+      });
+    } catch {
+      // não bloqueia login se a auditoria falhar
+    }
   }
 
   private verifyRefreshToken(refreshToken: string): JwtPayload {

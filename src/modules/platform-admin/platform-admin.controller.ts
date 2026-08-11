@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -33,7 +34,19 @@ import {
   RegisterAdminDto,
   RejectKycDto,
 } from './dto/platform-admin.dto';
+import {
+  ApproveKycWithFeeDto,
+  FinanceQueryDto,
+  ListOrganizersQueryDto,
+  SearchQueryDto,
+  SetFeeDto,
+  SuspendOrganizerDto,
+  UpdateDisputeDto,
+  UpdateSettingsDto,
+  UpdateSupportDto,
+} from './dto/platform-admin-ops.dto';
 import { ExternalStatusService } from './external-status.service';
+import { PlatformAdminOpsService } from './platform-admin-ops.service';
 import { PlatformAdminService } from './platform-admin.service';
 
 @ApiTags('platform-admin')
@@ -42,8 +55,21 @@ import { PlatformAdminService } from './platform-admin.service';
 export class PlatformAdminController {
   constructor(
     private readonly platformAdminService: PlatformAdminService,
+    private readonly platformAdminOps: PlatformAdminOpsService,
     private readonly externalStatusService: ExternalStatusService,
   ) {}
+
+  @Get('overview')
+  @ApiOperation({ summary: 'Visão geral da plataforma (KPIs e filas)' })
+  getOverview() {
+    return this.platformAdminOps.getOverview();
+  }
+
+  @Get('search')
+  @ApiOperation({ summary: 'Busca global admin' })
+  search(@Query() query: SearchQueryDto) {
+    return this.platformAdminOps.globalSearch(query);
+  }
 
   @Get('status')
   @ApiOperation({
@@ -69,10 +95,11 @@ export class PlatformAdminController {
   }
 
   @Post('kyc/:organizationId/approve')
-  @ApiOperation({ summary: 'Aprovar KYC da organização' })
+  @ApiOperation({ summary: 'Aprovar KYC da organização (opcional: taxa %)' })
   @ApiParam({ name: 'organizationId', format: 'uuid' })
   approve(
     @Param('organizationId') organizationId: string,
+    @Body() dto: ApproveKycWithFeeDto,
     @CurrentUser() user: AuthenticatedUser,
     @Req() req: Request,
   ) {
@@ -80,6 +107,7 @@ export class PlatformAdminController {
       organizationId,
       user,
       extractClientIp(req),
+      dto?.platformFeePercent,
     );
   }
 
@@ -94,6 +122,190 @@ export class PlatformAdminController {
   ) {
     return this.platformAdminService.rejectKyc(
       organizationId,
+      dto,
+      user,
+      extractClientIp(req),
+    );
+  }
+
+  @Get('organizadores')
+  @ApiOperation({ summary: 'Listar organizadores da plataforma' })
+  listOrganizers(@Query() query: ListOrganizersQueryDto) {
+    return this.platformAdminOps.listOrganizers(query);
+  }
+
+  @Get('organizadores/:id')
+  @ApiOperation({ summary: 'Detalhe do organizador' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  getOrganizer(@Param('id') id: string) {
+    return this.platformAdminOps.getOrganizer(id);
+  }
+
+  @Post('organizadores/:id/suspend')
+  @ApiOperation({ summary: 'Suspender organizador' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  suspendOrganizer(
+    @Param('id') id: string,
+    @Body() dto: SuspendOrganizerDto,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.platformAdminOps.suspendOrganizer(
+      id,
+      dto,
+      user,
+      extractClientIp(req),
+    );
+  }
+
+  @Post('organizadores/:id/unsuspend')
+  @ApiOperation({ summary: 'Reativar organizador suspenso' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  unsuspendOrganizer(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.platformAdminOps.unsuspendOrganizer(
+      id,
+      user,
+      extractClientIp(req),
+    );
+  }
+
+  @Patch('organizadores/:id/fee')
+  @ApiOperation({ summary: 'Definir taxa da plataforma do organizador' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  setOrganizerFee(
+    @Param('id') id: string,
+    @Body() dto: SetFeeDto,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.platformAdminOps.setOrganizerFee(
+      id,
+      dto,
+      user,
+      extractClientIp(req),
+    );
+  }
+
+  @Get('eventos')
+  @ApiOperation({ summary: 'Listar eventos da plataforma' })
+  listEvents(@Query() query: PaginationQueryDto & { status?: string; q?: string }) {
+    return this.platformAdminOps.listEvents(query);
+  }
+
+  @Get('inscricoes')
+  @ApiOperation({ summary: 'Listar inscrições e pedidos' })
+  listRegistrations(
+    @Query() query: PaginationQueryDto & { status?: string; q?: string },
+  ) {
+    return this.platformAdminOps.listRegistrations(query);
+  }
+
+  @Get('financeiro')
+  @ApiOperation({ summary: 'Financeiro agregado por organizador ou evento' })
+  listFinance(@Query() query: FinanceQueryDto) {
+    return this.platformAdminOps.listFinance(query);
+  }
+
+  @Get('repasses')
+  @ApiOperation({ summary: 'Listar repasses da plataforma' })
+  listPayouts(@Query() query: PaginationQueryDto & { status?: string; q?: string }) {
+    return this.platformAdminOps.listPayouts(query);
+  }
+
+  @Post('repasses/:id/release')
+  @ApiOperation({ summary: 'Liberar repasse' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  releasePayout(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.platformAdminOps.releasePayout(id, user, extractClientIp(req));
+  }
+
+  @Post('repasses/:id/block')
+  @ApiOperation({ summary: 'Bloquear repasse' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  blockPayout(
+    @Param('id') id: string,
+    @Body() dto: SuspendOrganizerDto,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.platformAdminOps.blockPayout(
+      id,
+      dto.reason,
+      user,
+      extractClientIp(req),
+    );
+  }
+
+  @Get('disputas')
+  @ApiOperation({ summary: 'Listar disputas e estornos' })
+  listDisputes(@Query() query: PaginationQueryDto & { status?: string; q?: string }) {
+    return this.platformAdminOps.listDisputes(query);
+  }
+
+  @Patch('disputas/:id')
+  @ApiOperation({ summary: 'Atualizar status da disputa' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  updateDispute(
+    @Param('id') id: string,
+    @Body() dto: UpdateDisputeDto,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.platformAdminOps.updateDisputeStatus(
+      id,
+      dto,
+      user,
+      extractClientIp(req),
+    );
+  }
+
+  @Get('suporte')
+  @ApiOperation({ summary: 'Listar tickets de suporte' })
+  listSupport(
+    @Query() query: PaginationQueryDto & { status?: string; q?: string },
+  ) {
+    return this.platformAdminOps.listSupportTickets(query);
+  }
+
+  @Patch('suporte/:id')
+  @ApiOperation({ summary: 'Atualizar ticket de suporte' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  updateSupport(
+    @Param('id') id: string,
+    @Body() dto: UpdateSupportDto,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.platformAdminOps.updateSupportTicket(
+      id,
+      dto,
+      user,
+      extractClientIp(req),
+    );
+  }
+
+  @Get('configuracoes')
+  @ApiOperation({ summary: 'Configurações de segurança da plataforma' })
+  getSettings() {
+    return this.platformAdminOps.getSettings();
+  }
+
+  @Patch('configuracoes')
+  @ApiOperation({ summary: 'Atualizar configurações de segurança' })
+  updateSettings(
+    @Body() dto: UpdateSettingsDto,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.platformAdminOps.updateSettings(
       dto,
       user,
       extractClientIp(req),

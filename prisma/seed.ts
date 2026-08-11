@@ -1,6 +1,7 @@
 import {
   CampaignChannel,
   CouponType,
+  DisputeStatus,
   EventModality,
   EventStatus,
   EventVisibility,
@@ -12,6 +13,9 @@ import {
   PrismaClient,
   RegistrationStatus,
   Role,
+  SupportChannel,
+  SupportPriority,
+  SupportTicketStatus,
 } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { DEFAULT_EMAIL_TEMPLATES } from '../src/modules/email/email-defaults';
@@ -983,6 +987,7 @@ async function seedRichProducer() {
   return {
     organizer: organizer.email,
     organization: organization.name,
+    organizationId: organization.id,
     events: [meiaMaratona.slug, trailDraft.slug, desafioPast.slug],
     athletes: athletes.map((a) => a.email),
   };
@@ -1130,6 +1135,52 @@ async function main() {
     role: Role.ADMIN,
     onboardingDone: true,
   });
+
+  await prisma.platformSettings.upsert({
+    where: { id: 'default' },
+    create: {
+      id: 'default',
+      require2fa: false,
+      sessionHours: 8,
+      lockoutAfterFailures: 5,
+      adminEmailDomainOnly: false,
+      adminEmailDomain: 'boraouvamo.com.br',
+      notifyNewDeviceEmail: false,
+    },
+    update: {},
+  });
+
+  const disputeCount = await prisma.dispute.count();
+  if (disputeCount === 0 && rich.organizationId) {
+    await prisma.dispute.create({
+      data: {
+        organizationId: rich.organizationId,
+        orderCode: 'SEED-DSP-001',
+        athleteName: 'Atleta Demo',
+        eventTitle: 'Evento seed',
+        reason: 'Cobrança duplicada (seed)',
+        amountCents: 8900,
+        status: DisputeStatus.OPEN,
+      },
+    });
+  }
+
+  const ticketCount = await prisma.supportTicket.count();
+  if (ticketCount === 0) {
+    await prisma.supportTicket.create({
+      data: {
+        subject: 'Dúvida sobre repasse (seed)',
+        fromName: 'Marina Produtora',
+        fromEmail: 'marina@boraeventos.com',
+        organizationId: rich.organizationId,
+        channel: SupportChannel.EMAIL,
+        priority: SupportPriority.MEDIUM,
+        status: SupportTicketStatus.OPEN,
+        body: 'Quando o repasse do último evento será liberado?',
+        assignedAdminId: admin.id,
+      },
+    });
+  }
 
   await seedEmailTemplates();
   await seedWorkoutsAndAchievements();

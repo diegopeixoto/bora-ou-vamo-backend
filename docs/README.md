@@ -18,7 +18,7 @@ API REST compartilhada pelo **mobile (atleta)**, pelo **web (site + painel do or
 | [Clients](./clients.md) | Mobile vs web, roles, superfícies e CORS |
 | [Convenções](./convencoes.md) | Padrões de API, auth, erros, paginação |
 | [E-mails](./emails.md) | Templates Resend + marcador BV |
-| [Platform admin](./platform-admin.md) | KYC, logs, status Railway/GitLab |
+| [Platform admin](./platform-admin.md) | Overview, orgs, financeiro, disputas, suporte, segurança |
 
 ---
 
@@ -35,7 +35,7 @@ API REST compartilhada pelo **mobile (atleta)**, pelo **web (site + painel do or
 | Treinos + XP | Workouts (biblioteca, semana, histórico, sessão start/finish), gamification (`/me`, achievements) |
 | Comunidade (parcial) | `GET /athletes`, `GET /athletes/:id`, `GET /ranking` |
 | Organizador | Org, KYC, eventos, inscritos, check-in, cupons, financeiro, campanhas |
-| Platform admin | KYC review, admins, logs, status externos, templates de e-mail |
+| Platform admin | Overview, orgs, eventos, inscricões, financeiro, repasses, disputas, suporte, KYC, admins, logs, status, configurações de segurança |
 | Observabilidade | `SystemLog`, cron Railway/GitLab a cada 5 min |
 
 ### Ainda stub / parcial
