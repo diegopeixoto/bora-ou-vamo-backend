@@ -23,6 +23,7 @@ import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthenticatedUser } from '../auth/types/auth.types';
 import { EmailService } from '../email/email.service';
+import { resolveBibConfigForWrite } from '../registrations/bib-assignment';
 import {
   KYC_DOC_ORDER,
   parseKycDocuments,
@@ -36,6 +37,8 @@ import {
   CreateOrganizerEventDto,
   InviteMemberDto,
   OrganizerEventsQueryDto,
+  OrganizerRegistrationsQueryDto,
+  SetRegistrationBibDto,
   SubmitKycDto,
   UpdateBankAccountDto,
   UpdateCouponDto,
@@ -197,6 +200,12 @@ export class OrganizerService {
     const slug = await this.uniqueEventSlug(dto.slug?.trim() || title);
 
     const priceFromCents = this.resolvePriceFromCents(dto);
+    const bibConfig = resolveBibConfigForWrite({
+      bibEnabled: dto.bibEnabled,
+      bibMode: dto.bibMode,
+      bibStartNumber: dto.bibStartNumber,
+    });
+
     const event = await this.prisma.event.create({
       data: {
         organizationId,
@@ -229,6 +238,10 @@ export class OrganizerService {
         acceptPix: dto.acceptPix ?? true,
         acceptCard: dto.acceptCard ?? true,
         acceptBoleto: dto.acceptBoleto ?? false,
+        bibEnabled: bibConfig.bibEnabled,
+        bibMode: bibConfig.bibMode,
+        bibStartNumber: bibConfig.bibStartNumber,
+        bibNextNumber: bibConfig.bibNextNumber,
         distances: {
           create: (dto.distances ?? []).map((distance) => ({
             label: distance.label.trim(),
@@ -293,6 +306,24 @@ export class OrganizerService {
             distances: dto.distances ?? [],
           })
         : existing.priceFromCents;
+
+    const bibTouched =
+      dto.bibEnabled !== undefined ||
+      dto.bibMode !== undefined ||
+      dto.bibStartNumber !== undefined;
+    const bibConfig = bibTouched
+      ? resolveBibConfigForWrite({
+          bibEnabled: dto.bibEnabled,
+          bibMode: dto.bibMode,
+          bibStartNumber: dto.bibStartNumber,
+          existing: {
+            bibEnabled: existing.bibEnabled,
+            bibMode: existing.bibMode,
+            bibStartNumber: existing.bibStartNumber,
+            bibNextNumber: existing.bibNextNumber,
+          },
+        })
+      : null;
 
     const event = await this.prisma.$transaction(async (tx) => {
       if (dto.distances !== undefined) {
@@ -398,6 +429,14 @@ export class OrganizerService {
           ...(dto.acceptBoleto !== undefined
             ? { acceptBoleto: dto.acceptBoleto }
             : {}),
+          ...(bibConfig
+            ? {
+                bibEnabled: bibConfig.bibEnabled,
+                bibMode: bibConfig.bibMode,
+                bibStartNumber: bibConfig.bibStartNumber,
+                bibNextNumber: bibConfig.bibNextNumber,
+              }
+            : {}),
           priceFromCents,
         },
         include: {
@@ -457,23 +496,38 @@ export class OrganizerService {
       });
       return this.toOrganizerEventDto(already!);
     }
+    if (existing.status === EventStatus.PENDING_APPROVAL) {
+      const already = await this.prisma.event.findFirst({
+        where: { id: eventId },
+        include: {
+          distances: { orderBy: { createdAt: 'asc' } },
+          lots: { orderBy: { number: 'asc' } },
+          _count: { select: { registrations: true } },
+        },
+      });
+      return this.toOrganizerEventDto(already!);
+    }
 
     if (!existing.title.trim()) {
       throw new BadRequestException('Informe o nome do evento antes de publicar');
     }
     if (!existing.addressStart?.trim()) {
-      throw new BadRequestException('Informe o endereço de largada antes de publicar');
+      throw new BadRequestException(
+        'Informe o endereço do local (ou largada) antes de publicar',
+      );
     }
     if (existing.lots.length === 0) {
       throw new BadRequestException('Adicione ao menos um lote antes de publicar');
     }
     if (existing.distances.length === 0) {
-      throw new BadRequestException('Adicione ao menos um percurso antes de publicar');
+      throw new BadRequestException(
+        'Adicione ao menos um percurso ou categoria antes de publicar',
+      );
     }
 
     const event = await this.prisma.event.update({
       where: { id: eventId },
-      data: { status: EventStatus.PUBLISHED },
+      data: { status: EventStatus.PENDING_APPROVAL, rejectionReason: null },
       include: {
         distances: { orderBy: { createdAt: 'asc' } },
         lots: { orderBy: { number: 'asc' } },
@@ -538,13 +592,34 @@ export class OrganizerService {
   async listRegistrations(
     user: AuthenticatedUser,
     eventId: string,
-    pagination: PaginationQueryDto,
+    query: OrganizerRegistrationsQueryDto,
   ) {
     await this.requireEventInOrganization(user, eventId);
-    const page = pagination.page ?? 1;
-    const limit = pagination.limit ?? 20;
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    const q = query.q?.trim();
 
-    const where: Prisma.RegistrationWhereInput = { eventId };
+    const where: Prisma.RegistrationWhereInput = {
+      eventId,
+      ...(q
+        ? {
+            OR: [
+              { bib: { contains: q, mode: 'insensitive' } },
+              { user: { email: { contains: q, mode: 'insensitive' } } },
+              {
+                user: {
+                  profile: { name: { contains: q, mode: 'insensitive' } },
+                },
+              },
+            ],
+          }
+        : {}),
+    };
+
+    const orderBy: Prisma.RegistrationOrderByWithRelationInput =
+      query.orderBy === 'bib'
+        ? { bib: query.order === 'asc' ? 'asc' : 'desc' }
+        : { createdAt: query.order === 'asc' ? 'asc' : 'desc' };
 
     const [total, rows] = await Promise.all([
       this.prisma.registration.count({ where }),
@@ -556,7 +631,7 @@ export class OrganizerService {
           lot: true,
           payment: true,
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy,
         skip: (page - 1) * limit,
         take: limit,
       }),
@@ -566,6 +641,84 @@ export class OrganizerService {
       data: rows.map((row) => this.toOrganizerRegistrationRow(row)),
       meta: this.buildPaginationMeta(page, limit, total),
     };
+  }
+
+  async setRegistrationBib(
+    user: AuthenticatedUser,
+    eventId: string,
+    registrationId: string,
+    dto: SetRegistrationBibDto,
+  ) {
+    await this.requireEventInOrganization(user, eventId);
+    const bib = dto.bib.trim();
+    if (!bib) {
+      throw new BadRequestException('Informe o número de peito');
+    }
+
+    const event = await this.prisma.event.findFirst({
+      where: { id: eventId, deletedAt: null },
+      select: { id: true, bibEnabled: true },
+    });
+    if (!event) {
+      throw new NotFoundException('Evento não encontrado');
+    }
+    if (!event.bibEnabled) {
+      throw new BadRequestException(
+        'Este evento não utiliza número de peito',
+      );
+    }
+
+    const registration = await this.prisma.registration.findFirst({
+      where: { id: registrationId, eventId },
+      include: {
+        user: { include: { profile: true } },
+        distance: true,
+        lot: true,
+        payment: true,
+      },
+    });
+    if (!registration) {
+      throw new NotFoundException('Inscrição não encontrada');
+    }
+
+    const duplicate = await this.prisma.registration.findFirst({
+      where: {
+        eventId,
+        bib,
+        NOT: { id: registrationId },
+      },
+      select: { id: true },
+    });
+    if (duplicate) {
+      throw new ConflictException(
+        'Este número de peito já está em uso neste evento',
+      );
+    }
+
+    try {
+      const updated = await this.prisma.registration.update({
+        where: { id: registrationId },
+        data: { bib },
+        include: {
+          user: { include: { profile: true } },
+          distance: true,
+          lot: true,
+          payment: true,
+        },
+      });
+
+      return this.toOrganizerRegistrationRow(updated);
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new ConflictException(
+          'Este número de peito já está em uso neste evento',
+        );
+      }
+      throw error;
+    }
   }
 
   async exportRegistrations(user: AuthenticatedUser, eventId: string) {
@@ -1057,19 +1210,39 @@ export class OrganizerService {
   async checkInProgress(user: AuthenticatedUser, eventId: string) {
     await this.requireEventInOrganization(user, eventId);
 
-    const [checkedInCount, totalConfirmed] = await Promise.all([
+    const eligibleWhere: Prisma.RegistrationWhereInput = {
+      eventId,
+      status: {
+        in: [
+          RegistrationStatus.CONFIRMED,
+          RegistrationStatus.COMPLETED,
+          RegistrationStatus.PAST,
+        ],
+      },
+      payment: { status: PaymentStatus.PAID },
+    };
+
+    const [checkedInCount, totalConfirmed, recentRows] = await Promise.all([
       this.prisma.registration.count({
         where: {
-          eventId,
-          status: RegistrationStatus.CONFIRMED,
+          ...eligibleWhere,
           checkedInAt: { not: null },
         },
       }),
       this.prisma.registration.count({
+        where: eligibleWhere,
+      }),
+      this.prisma.registration.findMany({
         where: {
-          eventId,
-          status: RegistrationStatus.CONFIRMED,
+          ...eligibleWhere,
+          checkedInAt: { not: null },
         },
+        include: {
+          user: { include: { profile: true } },
+          distance: true,
+        },
+        orderBy: { checkedInAt: 'desc' },
+        take: 20,
       }),
     ]);
 
@@ -1082,6 +1255,16 @@ export class OrganizerService {
       checkedInCount,
       totalConfirmed,
       percent,
+      recent: recentRows.map((row) => ({
+        success: true,
+        registrationId: row.id,
+        athleteName: row.user.profile?.name ?? row.user.email,
+        bib: row.bib,
+        distanceLabel: row.distance?.label ?? null,
+        avatarUrl: row.user.profile?.avatarUrl ?? null,
+        checkedInAt: row.checkedInAt!.toISOString(),
+        message: null,
+      })),
     };
   }
 
@@ -1097,14 +1280,19 @@ export class OrganizerService {
       where: {
         eventId,
         qrCode,
-        status: RegistrationStatus.CONFIRMED,
       },
-      include: { user: { include: { profile: true } } },
+      include: {
+        user: { include: { profile: true } },
+        payment: true,
+        distance: true,
+      },
     });
 
     if (!registration) {
       throw new NotFoundException('Inscrição não encontrada para este QR');
     }
+
+    this.assertRegistrationEligibleForCheckIn(registration);
 
     return this.performCheckIn(registration);
   }
@@ -1133,22 +1321,28 @@ export class OrganizerService {
         where: {
           eventId,
           bib,
-          status: RegistrationStatus.CONFIRMED,
         },
-        include: { user: { include: { profile: true } } },
+        include: {
+          user: { include: { profile: true } },
+          payment: true,
+          distance: true,
+        },
       });
     } else if (name) {
       registration = await this.prisma.registration.findFirst({
         where: {
           eventId,
-          status: RegistrationStatus.CONFIRMED,
           user: {
             profile: {
               name: { contains: name, mode: 'insensitive' },
             },
           },
         },
-        include: { user: { include: { profile: true } } },
+        include: {
+          user: { include: { profile: true } },
+          payment: true,
+          distance: true,
+        },
       });
     } else if (cpf) {
       throw new BadRequestException(
@@ -1159,6 +1353,8 @@ export class OrganizerService {
     if (!registration) {
       throw new NotFoundException('Inscrição não encontrada');
     }
+
+    this.assertRegistrationEligibleForCheckIn(registration);
 
     return this.performCheckIn(registration);
   }
@@ -1311,6 +1507,12 @@ export class OrganizerService {
     addressStart: string | null;
     addressEnd: string | null;
     coverUrl: string | null;
+    registrationOpensAt: Date | null;
+    registrationClosesAt: Date | null;
+    rejectionReason: string | null;
+    bibEnabled: boolean;
+    bibMode: import('@prisma/client').BibAssignmentMode | null;
+    bibStartNumber: number | null;
     priceFromCents: number;
     createdAt: Date;
     updatedAt: Date;
@@ -1357,6 +1559,12 @@ export class OrganizerService {
       addressStart: event.addressStart,
       addressEnd: event.addressEnd,
       coverUrl: event.coverUrl,
+      registrationOpensAt: event.registrationOpensAt?.toISOString() ?? null,
+      registrationClosesAt: event.registrationClosesAt?.toISOString() ?? null,
+      rejectionReason: event.rejectionReason,
+      bibEnabled: event.bibEnabled,
+      bibMode: event.bibMode,
+      bibStartNumber: event.bibStartNumber,
       priceFromCents: event.priceFromCents,
       registrationsCount: event._count.registrations,
       revenueCents: 0,
@@ -1705,6 +1913,7 @@ export class OrganizerService {
     eventId: string;
     status: RegistrationStatus;
     bib: string | null;
+    qrCode: string;
     pricePaidCents: number;
     checkedInAt: Date | null;
     createdAt: Date;
@@ -1728,19 +1937,58 @@ export class OrganizerService {
       paymentStatus: row.payment?.status ?? null,
       checkedIn: row.checkedInAt != null,
       bib: row.bib,
+      qrCode: row.qrCode,
       amountPaidCents: row.pricePaidCents,
       registeredAt: row.createdAt.toISOString(),
     };
+  }
+
+  private assertRegistrationEligibleForCheckIn(registration: {
+    status: RegistrationStatus;
+    payment: { status: PaymentStatus } | null;
+  }) {
+    if (registration.status === RegistrationStatus.CANCELLED) {
+      throw new BadRequestException(
+        'Não é possível fazer check-in de inscrição cancelada',
+      );
+    }
+
+    if (registration.payment?.status === PaymentStatus.REFUNDED) {
+      throw new BadRequestException(
+        'Não é possível fazer check-in de inscrição estornada',
+      );
+    }
+
+    if (registration.payment?.status !== PaymentStatus.PAID) {
+      throw new BadRequestException(
+        'Check-in disponível apenas para inscrições com pagamento confirmado',
+      );
+    }
+
+    if (
+      registration.status !== RegistrationStatus.CONFIRMED &&
+      registration.status !== RegistrationStatus.COMPLETED
+    ) {
+      throw new BadRequestException(
+        'Inscrição não está elegível para check-in',
+      );
+    }
   }
 
   private async performCheckIn(registration: {
     id: string;
     bib: string | null;
     checkedInAt: Date | null;
-    user: { profile: { name: string } | null; email: string };
+    user: {
+      profile: { name: string; avatarUrl: string | null } | null;
+      email: string;
+    };
+    distance: { label: string } | null;
   }) {
     const athleteName =
       registration.user.profile?.name ?? registration.user.email;
+    const distanceLabel = registration.distance?.label ?? null;
+    const avatarUrl = registration.user.profile?.avatarUrl ?? null;
 
     if (registration.checkedInAt) {
       return {
@@ -1748,6 +1996,8 @@ export class OrganizerService {
         registrationId: registration.id,
         athleteName,
         bib: registration.bib,
+        distanceLabel,
+        avatarUrl,
         checkedInAt: registration.checkedInAt.toISOString(),
         message: 'Atleta já realizou check-in',
       };
@@ -1764,6 +2014,8 @@ export class OrganizerService {
       registrationId: registration.id,
       athleteName,
       bib: registration.bib,
+      distanceLabel,
+      avatarUrl,
       checkedInAt: checkedInAt.toISOString(),
       message: null,
     };

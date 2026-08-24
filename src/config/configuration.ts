@@ -10,7 +10,15 @@ export default () => ({
   CORS_ORIGINS: process.env.CORS_ORIGINS ?? '',
   THROTTLE_TTL: parseInt(process.env.THROTTLE_TTL ?? '60000', 10),
   THROTTLE_LIMIT: parseInt(process.env.THROTTLE_LIMIT ?? '100', 10),
-  SWAGGER_ENABLED: (process.env.SWAGGER_ENABLED ?? 'true') === 'true',
+  // Default: ligado fora de produção, desligado em produção — só liga em
+  // prod se alguém setar SWAGGER_ENABLED=true explicitamente no ambiente.
+  SWAGGER_ENABLED:
+    process.env.SWAGGER_ENABLED != null
+      ? process.env.SWAGGER_ENABLED === 'true'
+      : process.env.NODE_ENV !== 'production',
+  PAYMENT_WEBHOOK_SECRET: process.env.PAYMENT_WEBHOOK_SECRET ?? '',
+  PAYMENTS_SANDBOX_ENABLED:
+    (process.env.PAYMENTS_SANDBOX_ENABLED ?? 'false') === 'true',
   RESEND_API_KEY: process.env.RESEND_API_KEY ?? '',
   RESEND_FROM_EMAIL:
     process.env.RESEND_FROM_EMAIL ??

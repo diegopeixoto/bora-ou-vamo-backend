@@ -436,8 +436,140 @@ export class PlatformAdminOpsService {
         organizationName: event.organization.name,
         registrationCount: event._count.registrations,
         gmvCents: gmvByEvent.get(event.id) ?? 0,
+        rejectionReason: event.rejectionReason,
       })),
       meta: this.meta(page, limit, total),
+    };
+  }
+
+  async approveEvent(
+    eventId: string,
+    actor?: AuthenticatedUser,
+    ip?: string | null,
+  ) {
+    const event = await this.prisma.event.findFirst({
+      where: { id: eventId, deletedAt: null },
+      include: { organization: { select: { id: true, name: true } } },
+    });
+
+    if (!event) {
+      throw new NotFoundException('Evento não encontrado');
+    }
+    if (event.status !== EventStatus.PENDING_APPROVAL) {
+      throw new BadRequestException(
+        'Somente eventos aguardando aprovação podem ser aprovados',
+      );
+    }
+
+    const updated = await this.prisma.event.update({
+      where: { id: eventId },
+      data: { status: EventStatus.PUBLISHED, rejectionReason: null },
+      include: {
+        organization: { select: { id: true, name: true } },
+        _count: { select: { registrations: true } },
+      },
+    });
+
+    this.systemLogs.record({
+      level: SystemLogLevel.INFO,
+      category: 'audit',
+      action: 'EVENT_APPROVE',
+      message: `Evento aprovado: ${updated.title}`,
+      actorUserId: actor?.id ?? null,
+      actorEmail: actor?.email ?? null,
+      ip: ip ?? null,
+      resource: 'Event',
+      resourceId: updated.id,
+      metadata: {
+        organizationId: updated.organization.id,
+        organizationName: updated.organization.name,
+        previousStatus: EventStatus.PENDING_APPROVAL,
+        status: EventStatus.PUBLISHED,
+      },
+    });
+
+    return {
+      id: updated.id,
+      title: updated.title,
+      status: updated.status,
+      city: updated.city,
+      state: updated.state,
+      startsAt: updated.startsAt.toISOString(),
+      organizationId: updated.organization.id,
+      organizationName: updated.organization.name,
+      registrationCount: updated._count.registrations,
+    };
+  }
+
+  async rejectEvent(
+    eventId: string,
+    reason: string,
+    actor?: AuthenticatedUser,
+    ip?: string | null,
+  ) {
+    const trimmedReason = reason.trim();
+    if (trimmedReason.length < 5) {
+      throw new BadRequestException(
+        'Informe o motivo da rejeição (mínimo 5 caracteres)',
+      );
+    }
+
+    const event = await this.prisma.event.findFirst({
+      where: { id: eventId, deletedAt: null },
+      include: { organization: { select: { id: true, name: true } } },
+    });
+
+    if (!event) {
+      throw new NotFoundException('Evento não encontrado');
+    }
+    if (event.status !== EventStatus.PENDING_APPROVAL) {
+      throw new BadRequestException(
+        'Somente eventos aguardando aprovação podem ser rejeitados',
+      );
+    }
+
+    const updated = await this.prisma.event.update({
+      where: { id: eventId },
+      data: {
+        status: EventStatus.DRAFT,
+        rejectionReason: trimmedReason,
+      },
+      include: {
+        organization: { select: { id: true, name: true } },
+        _count: { select: { registrations: true } },
+      },
+    });
+
+    this.systemLogs.record({
+      level: SystemLogLevel.INFO,
+      category: 'audit',
+      action: 'EVENT_REJECT',
+      message: `Evento rejeitado: ${updated.title}`,
+      actorUserId: actor?.id ?? null,
+      actorEmail: actor?.email ?? null,
+      ip: ip ?? null,
+      resource: 'Event',
+      resourceId: updated.id,
+      metadata: {
+        organizationId: updated.organization.id,
+        organizationName: updated.organization.name,
+        previousStatus: EventStatus.PENDING_APPROVAL,
+        status: EventStatus.DRAFT,
+        reason: trimmedReason,
+      },
+    });
+
+    return {
+      id: updated.id,
+      title: updated.title,
+      status: updated.status,
+      city: updated.city,
+      state: updated.state,
+      startsAt: updated.startsAt.toISOString(),
+      organizationId: updated.organization.id,
+      organizationName: updated.organization.name,
+      registrationCount: updated._count.registrations,
+      rejectionReason: updated.rejectionReason,
     };
   }
 

@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
 import {
   CampaignChannel,
   CouponType,
+  BibAssignmentMode,
   EventModality,
   EventStatus,
   EventVisibility,
@@ -31,6 +32,7 @@ import {
 } from 'class-validator';
 import { PaginationMetaDto } from '../../../common/dto/api-response.dto';
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
+import { IsStorageUrl } from '../../../common/decorators/is-storage-url.decorator';
 
 export class CreateOrganizationDto {
   @ApiProperty({ example: 'Produtora Bora Run' })
@@ -120,6 +122,7 @@ export class SubmitKycDocumentDto {
   @ApiProperty({ example: 'https://cdn.example.com/kyc/contrato.pdf' })
   @IsString()
   @MinLength(3)
+  @IsStorageUrl()
   url!: string;
 }
 
@@ -132,6 +135,7 @@ export class SubmitKycDto {
   @IsOptional()
   @IsArray()
   @IsString({ each: true })
+  @IsStorageUrl({ each: true })
   documentUrls?: string[];
 
   @ApiPropertyOptional({
@@ -455,6 +459,7 @@ export class CreateOrganizerEventDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @IsStorageUrl()
   coverUrl?: string;
 
   @ApiPropertyOptional()
@@ -496,6 +501,23 @@ export class CreateOrganizerEventDto {
   @IsOptional()
   @IsBoolean()
   acceptBoleto?: boolean;
+
+  @ApiPropertyOptional({ example: true, description: 'Utilizar número de peito' })
+  @IsOptional()
+  @IsBoolean()
+  bibEnabled?: boolean;
+
+  @ApiPropertyOptional({ enum: BibAssignmentMode })
+  @IsOptional()
+  @IsEnum(BibAssignmentMode)
+  bibMode?: BibAssignmentMode;
+
+  @ApiPropertyOptional({ example: 1001, description: 'Número inicial (modo AUTO)' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  bibStartNumber?: number;
 
   @ApiProperty({ type: [OrganizerEventDistanceInputDto] })
   @IsArray()
@@ -616,6 +638,12 @@ export class OrganizerEventDto {
   @ApiPropertyOptional({ nullable: true })
   coverUrl!: string | null;
 
+  @ApiPropertyOptional({ nullable: true })
+  registrationOpensAt!: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  registrationClosesAt!: string | null;
+
   @ApiProperty()
   priceFromCents!: number;
 
@@ -627,6 +655,21 @@ export class OrganizerEventDto {
 
   @ApiPropertyOptional({ nullable: true })
   totalVacancies!: number | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Motivo da última rejeição administrativa, se houver',
+  })
+  rejectionReason!: string | null;
+
+  @ApiProperty({ example: false })
+  bibEnabled!: boolean;
+
+  @ApiPropertyOptional({ enum: BibAssignmentMode, nullable: true })
+  bibMode!: BibAssignmentMode | null;
+
+  @ApiPropertyOptional({ nullable: true, example: 1001 })
+  bibStartNumber!: number | null;
 
   @ApiProperty({ type: [OrganizerEventDistanceDto] })
   distances!: OrganizerEventDistanceDto[];
@@ -659,6 +702,34 @@ export class OrganizerEventsQueryDto extends PaginationQueryDto {
   @IsOptional()
   @IsString()
   q?: string;
+}
+
+export class OrganizerRegistrationsQueryDto extends PaginationQueryDto {
+  @ApiPropertyOptional({ description: 'Busca por nome, e-mail, CPF ou peito' })
+  @IsOptional()
+  @IsString()
+  q?: string;
+
+  @ApiPropertyOptional({
+    enum: ['createdAt', 'bib'],
+    description: 'Campo de ordenação',
+  })
+  @IsOptional()
+  @IsString()
+  orderBy?: 'createdAt' | 'bib';
+
+  @ApiPropertyOptional({ enum: ['asc', 'desc'] })
+  @IsOptional()
+  @IsString()
+  order?: 'asc' | 'desc';
+}
+
+export class SetRegistrationBibDto {
+  @ApiProperty({ example: '1542' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(32)
+  bib!: string;
 }
 
 export class OrganizerRegistrationRowDto {
@@ -694,6 +765,9 @@ export class OrganizerRegistrationRowDto {
 
   @ApiPropertyOptional({ nullable: true })
   bib!: string | null;
+
+  @ApiProperty()
+  qrCode!: string;
 
   @ApiProperty()
   amountPaidCents!: number;
@@ -883,17 +957,6 @@ export class CouponListResponseDto {
   meta!: PaginationMetaDto;
 }
 
-export class CheckInProgressDto {
-  @ApiProperty({ example: 180 })
-  checkedInCount!: number;
-
-  @ApiProperty({ example: 320 })
-  totalConfirmed!: number;
-
-  @ApiProperty({ example: 56.25 })
-  percent!: number;
-}
-
 export class CheckInQrDto {
   @ApiProperty({ example: 'BV-9F3A2C' })
   @IsString()
@@ -930,11 +993,31 @@ export class CheckInResultDto {
   @ApiPropertyOptional({ nullable: true })
   bib!: string | null;
 
+  @ApiPropertyOptional({ nullable: true })
+  distanceLabel!: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  avatarUrl!: string | null;
+
   @ApiProperty()
   checkedInAt!: string;
 
   @ApiPropertyOptional({ nullable: true })
   message!: string | null;
+}
+
+export class CheckInProgressDto {
+  @ApiProperty({ example: 180 })
+  checkedInCount!: number;
+
+  @ApiProperty({ example: 320 })
+  totalConfirmed!: number;
+
+  @ApiProperty({ example: 56.25 })
+  percent!: number;
+
+  @ApiProperty({ type: [CheckInResultDto] })
+  recent!: CheckInResultDto[];
 }
 
 export class CreateCampaignDto {

@@ -11,6 +11,8 @@ type EnvVars = {
   THROTTLE_TTL?: string;
   THROTTLE_LIMIT?: string;
   SWAGGER_ENABLED?: string;
+  PAYMENT_WEBHOOK_SECRET?: string;
+  PAYMENTS_SANDBOX_ENABLED?: string;
   RESEND_API_KEY?: string;
   RESEND_FROM_EMAIL?: string;
   S3_ENDPOINT?: string;
@@ -39,6 +41,35 @@ export function validateEnv(config: Record<string, unknown>): EnvVars {
     }
   }
 
+  const isProduction = (env.NODE_ENV ?? 'development') === 'production';
+
+  if (isProduction && env.PAYMENTS_SANDBOX_ENABLED === 'true') {
+    throw new Error(
+      'PAYMENTS_SANDBOX_ENABLED não pode ser "true" em produção — o webhook sandbox confirma pagamentos sem gateway real.',
+    );
+  }
+
+  if (isProduction && !env.PAYMENT_WEBHOOK_SECRET) {
+    throw new Error(
+      'PAYMENT_WEBHOOK_SECRET é obrigatório em produção para validar a assinatura dos webhooks de pagamento.',
+    );
+  }
+
+  const placeholderSecrets: Array<[key: keyof EnvVars, placeholder: string]> = [
+    ['JWT_ACCESS_SECRET', 'change-me-access-secret'],
+    ['JWT_REFRESH_SECRET', 'change-me-refresh-secret'],
+    ['S3_SECRET_KEY', 'minioadmin'],
+  ];
+  if (isProduction) {
+    for (const [key, placeholder] of placeholderSecrets) {
+      if (env[key] === placeholder) {
+        throw new Error(
+          `${key} ainda está com o valor de exemplo do .env.example — gere um segredo real antes de subir em produção.`,
+        );
+      }
+    }
+  }
+
   return {
     NODE_ENV: env.NODE_ENV ?? 'development',
     PORT: env.PORT ?? '3000',
@@ -51,7 +82,10 @@ export function validateEnv(config: Record<string, unknown>): EnvVars {
     CORS_ORIGINS: env.CORS_ORIGINS ?? '',
     THROTTLE_TTL: env.THROTTLE_TTL ?? '60000',
     THROTTLE_LIMIT: env.THROTTLE_LIMIT ?? '100',
-    SWAGGER_ENABLED: env.SWAGGER_ENABLED ?? 'true',
+    SWAGGER_ENABLED:
+      env.SWAGGER_ENABLED ?? (isProduction ? 'false' : 'true'),
+    PAYMENT_WEBHOOK_SECRET: env.PAYMENT_WEBHOOK_SECRET ?? '',
+    PAYMENTS_SANDBOX_ENABLED: env.PAYMENTS_SANDBOX_ENABLED ?? 'false',
     RESEND_API_KEY: env.RESEND_API_KEY ?? '',
     RESEND_FROM_EMAIL:
       env.RESEND_FROM_EMAIL ??

@@ -1,8 +1,11 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   CouponType,
   EventStatus,
@@ -11,9 +14,10 @@ import {
   Prisma,
   RegistrationStatus,
 } from '@prisma/client';
-import { randomBytes } from 'crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthenticatedUser } from '../auth/types/auth.types';
+import { assignBibIfNeeded } from '../registrations/bib-assignment';
 import {
   CheckoutRequestDto,
   PaymentQuoteRequestDto,
@@ -31,7 +35,10 @@ type PaymentRow = Prisma.PaymentGetPayload<{
 
 @Injectable()
 export class PaymentsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly config: ConfigService,
+  ) {}
 
   async quote(user: AuthenticatedUser, dto: PaymentQuoteRequestDto) {
     void user;
@@ -160,19 +167,20 @@ export class PaymentsService {
         ? `https://boleto.sandbox.boraouvamo.local/${registration.id}`
         : null;
 
-    const autoPaid = dto.method === PaymentMethod.CARD;
-    const status = autoPaid ? PaymentStatus.PAID : PaymentStatus.PENDING;
-
+    // Todo método nasce PENDING — confirmação sempre passa pelo webhook
+    // assinado (real gateway em produção, provider "sandbox" em dev/QA).
+    // CARD já confirmou instantaneamente aqui antes, sem nenhum gateway
+    // validar nada: qualquer usuário autenticado virava PAID de graça.
     const payment = await this.prisma.$transaction(async (tx) => {
       if (registration.payment) {
         await tx.payment.delete({ where: { id: registration.payment.id } });
       }
 
-      const created = await tx.payment.create({
+      return tx.payment.create({
         data: {
           registrationId: registration.id,
           method: dto.method,
-          status,
+          status: PaymentStatus.PENDING,
           amountCents: quote.totalCents,
           feeCents: quote.feeCents,
           discountCents: quote.discountCents,
@@ -186,25 +194,6 @@ export class PaymentsService {
         },
         include: { registration: true, coupon: true },
       });
-
-      if (autoPaid) {
-        await tx.registration.update({
-          where: { id: registration.id },
-          data: {
-            status: RegistrationStatus.CONFIRMED,
-            pricePaidCents: quote.totalCents,
-            paidAt: new Date(),
-          },
-        });
-        if (coupon) {
-          await tx.coupon.update({
-            where: { id: coupon.id },
-            data: { usedCount: { increment: 1 } },
-          });
-        }
-      }
-
-      return created;
     });
 
     return this.toCheckoutDto(payment);
@@ -223,7 +212,14 @@ export class PaymentsService {
     return this.toStatusDto(payment);
   }
 
-  async webhook(_provider: string, body: unknown) {
+  async webhook(
+    provider: string,
+    body: unknown,
+    rawBody: Buffer | undefined,
+    signature: string | undefined,
+  ) {
+    this.verifyWebhookAuthenticity(provider, rawBody, signature);
+
     const payload = (body ?? {}) as {
       paymentId?: string;
       gatewayPaymentId?: string;
@@ -270,6 +266,7 @@ export class PaymentsService {
             paidAt: new Date(),
           },
         });
+        await assignBibIfNeeded(tx, payment.registrationId);
         if (payment.couponId) {
           await tx.coupon.update({
             where: { id: payment.couponId },
@@ -292,6 +289,55 @@ export class PaymentsService {
     });
 
     return { success: true };
+  }
+
+  private verifyWebhookAuthenticity(
+    provider: string,
+    rawBody: Buffer | undefined,
+    signature: string | undefined,
+  ) {
+    const isProduction = this.config.get<string>('NODE_ENV') === 'production';
+    const sandboxEnabled = this.config.get<boolean>(
+      'PAYMENTS_SANDBOX_ENABLED',
+      false,
+    );
+
+    if (provider === 'sandbox') {
+      // Provider de simulação usado pelo app/QA local para confirmar
+      // pagamento sem gateway real. Nunca deve responder em produção.
+      if (isProduction || !sandboxEnabled) {
+        throw new ForbiddenException('Provider sandbox desabilitado');
+      }
+      return;
+    }
+
+    const secret = this.config.get<string>('PAYMENT_WEBHOOK_SECRET', '');
+    if (!secret) {
+      // Sem segredo configurado, nenhum provider real pode ser validado —
+      // falha fechado em vez de aceitar o payload sem verificação.
+      throw new UnauthorizedException(
+        'Webhook não configurado para este ambiente',
+      );
+    }
+
+    if (!signature || !rawBody) {
+      throw new UnauthorizedException('Assinatura do webhook ausente');
+    }
+
+    const expected = createHmac('sha256', secret).update(rawBody).digest();
+    let provided: Buffer;
+    try {
+      provided = Buffer.from(signature, 'hex');
+    } catch {
+      throw new UnauthorizedException('Assinatura do webhook inválida');
+    }
+
+    if (
+      provided.length !== expected.length ||
+      !timingSafeEqual(provided, expected)
+    ) {
+      throw new UnauthorizedException('Assinatura do webhook inválida');
+    }
   }
 
   private mapWebhookStatus(status?: string): PaymentStatus | null {

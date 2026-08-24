@@ -38,6 +38,7 @@ import {
   ApproveKycWithFeeDto,
   FinanceQueryDto,
   ListOrganizersQueryDto,
+  RejectEventDto,
   SearchQueryDto,
   SetFeeDto,
   SuspendOrganizerDto,
@@ -194,6 +195,34 @@ export class PlatformAdminController {
   @ApiOperation({ summary: 'Listar eventos da plataforma' })
   listEvents(@Query() query: PaginationQueryDto & { status?: string; q?: string }) {
     return this.platformAdminOps.listEvents(query);
+  }
+
+  @Post('eventos/:id/approve')
+  @ApiOperation({ summary: 'Aprovar evento pendente (torna público)' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  approveEvent(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.platformAdminOps.approveEvent(id, user, extractClientIp(req));
+  }
+
+  @Post('eventos/:id/reject')
+  @ApiOperation({ summary: 'Rejeitar evento pendente (volta para rascunho com motivo)' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  rejectEvent(
+    @Param('id') id: string,
+    @Body() dto: RejectEventDto,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.platformAdminOps.rejectEvent(
+      id,
+      dto.reason,
+      user,
+      extractClientIp(req),
+    );
   }
 
   @Get('inscricoes')

@@ -63,6 +63,15 @@ export class SuspendOrganizerDto {
   reason!: string;
 }
 
+export class RejectEventDto {
+  @ApiProperty({
+    example: 'Complete o endereço do local e revise as categorias antes de reenviar.',
+  })
+  @IsString()
+  @MinLength(5)
+  reason!: string;
+}
+
 export class SetFeeDto {
   @ApiProperty({ example: 8, minimum: 0, maximum: 100 })
   @Type(() => Number)

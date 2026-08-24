@@ -6,6 +6,7 @@ import {
   IsString,
   MaxLength,
 } from 'class-validator';
+import { IsStorageUrl } from '../../../common/decorators/is-storage-url.decorator';
 
 export class UserProfileDto {
   @ApiProperty({ format: 'uuid' })
@@ -89,6 +90,7 @@ export class UpdateUserProfileDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @IsStorageUrl()
   avatarUrl?: string;
 
   @ApiPropertyOptional()

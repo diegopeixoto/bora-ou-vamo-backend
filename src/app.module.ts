@@ -47,6 +47,15 @@ import { WorkoutsModule } from './modules/workouts/workouts.module';
         ];
 
         if (!redis) {
+          if (configService.get<string>('NODE_ENV') === 'production') {
+            // Storage em memória não é compartilhado entre instâncias —
+            // em produção com mais de um processo/pod isso esvazia o rate
+            // limit de login/OTP na prática. Falhar o boot é melhor do que
+            // subir silenciosamente sem essa proteção.
+            throw new Error(
+              'Redis indisponível em produção — o rate limiter não pode cair para armazenamento em memória (não é compartilhado entre instâncias).',
+            );
+          }
           return { throttlers };
         }
 

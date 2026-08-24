@@ -1,4 +1,13 @@
-import { Body, Controller, Get, Headers, Param, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  Param,
+  Post,
+  Req,
+} from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import {
   ApiCreatedResponse,
   ApiHeader,
@@ -7,6 +16,8 @@ import {
   ApiParam,
   ApiTags,
 } from '@nestjs/swagger';
+import type { RawBodyRequest } from '@nestjs/common';
+import type { Request } from 'express';
 import { Auth } from '../../common/decorators/auth.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { SuccessResponseDto } from '../../common/dto/api-response.dto';
@@ -81,10 +92,30 @@ export class PaymentsController {
   }
 
   @Post('webhooks/:provider')
-  @ApiOperation({ summary: 'Webhook do gateway (público)' })
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @ApiOperation({
+    summary:
+      'Webhook do gateway — assinatura HMAC obrigatória (exceto provider "sandbox" fora de produção)',
+  })
   @ApiParam({ name: 'provider', example: 'stripe' })
+  @ApiHeader({
+    name: 'X-Webhook-Signature',
+    required: false,
+    description:
+      'HMAC-SHA256(rawBody, PAYMENT_WEBHOOK_SECRET) em hex — obrigatório para providers reais',
+  })
   @ApiOkResponse({ type: SuccessResponseDto })
-  webhook(@Param('provider') provider: string, @Body() body: unknown) {
-    return this.paymentsService.webhook(provider, body);
+  webhook(
+    @Param('provider') provider: string,
+    @Body() body: unknown,
+    @Req() req: RawBodyRequest<Request>,
+    @Headers('x-webhook-signature') signature?: string,
+  ) {
+    return this.paymentsService.webhook(
+      provider,
+      body,
+      req.rawBody,
+      signature,
+    );
   }
 }

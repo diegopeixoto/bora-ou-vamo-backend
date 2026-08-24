@@ -9,7 +9,9 @@ import { AppModule } from './app.module';
 import { requestIdMiddleware } from './common/middleware/request-id.middleware';
 
 async function bootstrap() {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    rawBody: true,
+  });
   const configService = app.get(ConfigService);
   const logger = new Logger('Bootstrap');
 
@@ -58,7 +60,12 @@ async function bootstrap() {
     }),
   );
 
-  const swaggerEnabled = configService.get<boolean>('SWAGGER_ENABLED', true);
+  const swaggerEnabled = configService.get<boolean>('SWAGGER_ENABLED', false);
+  if (swaggerEnabled && configService.get<string>('NODE_ENV') === 'production') {
+    logger.warn(
+      'Swagger (/docs) está habilitado em produção via SWAGGER_ENABLED=true — confirme que isso é intencional.',
+    );
+  }
   if (swaggerEnabled) {
     const swaggerConfig = new DocumentBuilder()
       .setTitle('Bora ou Vamo API')

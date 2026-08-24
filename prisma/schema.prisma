@@ -35,6 +35,7 @@ enum KycStatus {
 
 enum EventStatus {
   DRAFT
+  PENDING_APPROVAL
   PUBLISHED
   CANCELLED
   FINISHED
@@ -53,6 +54,11 @@ enum EventModality {
   FUNCTIONAL
   CYCLING
   SWIMMING
+}
+
+enum BibAssignmentMode {
+  AUTO
+  MANUAL
 }
 
 enum LotStatus {
@@ -321,6 +327,11 @@ model Event {
   acceptPix            Boolean         @default(true)
   acceptCard           Boolean         @default(true)
   acceptBoleto         Boolean         @default(false)
+  rejectionReason      String?
+  bibEnabled           Boolean         @default(false)
+  bibMode              BibAssignmentMode?
+  bibStartNumber       Int?
+  bibNextNumber        Int?
   createdAt            DateTime        @default(now())
   updatedAt            DateTime        @updatedAt
   deletedAt            DateTime?
