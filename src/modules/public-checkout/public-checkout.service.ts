@@ -600,6 +600,7 @@ export class PublicCheckoutService {
 
     return {
       eventId: event.id,
+      slug: event.slug,
       title: event.title,
       coverUrl: event.coverUrl,
       startsAt: event.startsAt.toISOString(),
