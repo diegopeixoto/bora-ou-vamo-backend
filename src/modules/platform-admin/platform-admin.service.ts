@@ -387,6 +387,7 @@ export class PlatformAdminService {
           nome,
           organizacao: org.name,
           motivo: motivo ?? '',
+          taxa: '8%',
           link:
             templateKey === 'kyc-approved'
               ? 'http://localhost:3001/produtor/dashboard'

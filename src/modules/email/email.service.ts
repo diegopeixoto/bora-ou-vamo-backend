@@ -81,7 +81,13 @@ export class EmailService implements OnModuleInit {
           variables: tpl.variables,
           active: true,
         },
-        update: {},
+        update: {
+          name: tpl.name,
+          description: tpl.description,
+          subject: tpl.subject,
+          bodyHtml: tpl.bodyHtml,
+          variables: tpl.variables,
+        },
       });
     }
   }
@@ -297,7 +303,9 @@ export class EmailService implements OnModuleInit {
     const subjectSrc = options?.subject ?? tpl.subject;
     const bodySrc = options?.bodyHtml ?? tpl.bodyHtml;
     const subject = applyTemplateVars(subjectSrc, vars);
-    const bodyHtml = applyTemplateVars(bodySrc, vars, { rawKeys: ['mensagem'] });
+    const bodyHtml = applyTemplateVars(bodySrc, vars, {
+      rawKeys: ['mensagem', 'mensagemOrganizacao'],
+    });
     const html = wrapEmailLayout({
       templateKey: key,
       preheader: subject,

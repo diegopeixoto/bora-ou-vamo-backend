@@ -1214,7 +1214,14 @@ async function seedEmailTemplates() {
         variables: tpl.variables,
         active: true,
       },
-      update: {},
+      update: {
+        name: tpl.name,
+        description: tpl.description,
+        subject: tpl.subject,
+        bodyHtml: tpl.bodyHtml,
+        variables: tpl.variables,
+        active: true,
+      },
     });
   }
 }
