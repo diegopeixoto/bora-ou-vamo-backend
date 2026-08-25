@@ -3,6 +3,7 @@ import {
   EventModality,
   EventStatus,
   EventVisibility,
+  LotStatus,
 } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
@@ -228,6 +229,43 @@ export class EventRouteDto {
   waypoints!: EventRouteWaypointDto[] | null;
 }
 
+export class EventPublicLotDto {
+  @ApiProperty({ format: 'uuid' })
+  id!: string;
+
+  @ApiProperty()
+  number!: number;
+
+  @ApiPropertyOptional({ nullable: true })
+  name!: string | null;
+
+  @ApiProperty()
+  priceCents!: number;
+
+  @ApiPropertyOptional({ nullable: true })
+  startsAt!: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  endsAt!: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  totalVacancies!: number | null;
+
+  @ApiProperty()
+  soldCount!: number;
+
+  @ApiProperty({ enum: LotStatus })
+  status!: LotStatus;
+}
+
+export class EventConfirmedAthleteDto {
+  @ApiProperty()
+  name!: string;
+
+  @ApiPropertyOptional({ nullable: true })
+  avatarUrl!: string | null;
+}
+
 export class EventDetailDto extends EventListItemDto {
   @ApiPropertyOptional({ nullable: true })
   description!: string | null;
@@ -276,6 +314,27 @@ export class EventDetailDto extends EventListItemDto {
 
   @ApiPropertyOptional({ type: EventRouteDto, nullable: true })
   route!: EventRouteDto | null;
+
+  @ApiProperty()
+  confirmedCount!: number;
+
+  @ApiPropertyOptional({ nullable: true })
+  remainingSpots!: number | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  checkoutToken!: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  organizationName!: string | null;
+
+  @ApiProperty()
+  organizationVerified!: boolean;
+
+  @ApiProperty({ type: [EventPublicLotDto] })
+  lots!: EventPublicLotDto[];
+
+  @ApiProperty({ type: [EventConfirmedAthleteDto] })
+  confirmedAthletes!: EventConfirmedAthleteDto[];
 }
 
 export class CalendarDayMarkerDto {

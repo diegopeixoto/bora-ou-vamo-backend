@@ -25,6 +25,7 @@ A resposta de login/register/refresh inclui `user.role`.
 | Rota | Status |
 |------|--------|
 | `GET /events`, `/events/featured`, `/events/:id`, `/events/:id/distances` | implementado |
+| `GET /events/:id/checkout` | implementado |
 | `GET /events/calendar`, `/events/nearby`, `/events/:id/route` | implementado |
 | `GET /health`, `GET /health/ready` | implementado |
 | `GET /content/*` | stub |
@@ -55,6 +56,7 @@ Prefixos sob tags Swagger `organizer-*` / `organizations`:
 
 - Organização, KYC, equipe, conta bancária
 - CRUD de eventos do produtor + publish/cancel
+- Checkout builder (`GET/POST /organizer/events/:id/checkout*`)
 - Dashboard / KPIs
 - Inscritos + export
 - Check-in (QR / manual)

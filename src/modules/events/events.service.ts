@@ -2,7 +2,9 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import {
   EventStatus,
   EventVisibility,
+  KycStatus,
   Prisma,
+  RegistrationStatus,
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
@@ -15,6 +17,9 @@ type EventWithDistances = Prisma.EventGetPayload<{
   include: {
     distances: true;
     route: true;
+    lots: true;
+    checkout: true;
+    organization: true;
   };
 }>;
 
@@ -149,7 +154,16 @@ export class EventsService {
 
   async findOne(id: string) {
     const event = await this.findPublicEventOrThrow(id);
-    return this.toDetail(event);
+    const [confirmedCount, confirmedAthletes] = await Promise.all([
+      this.prisma.registration.count({
+        where: {
+          eventId: event.id,
+          status: RegistrationStatus.CONFIRMED,
+        },
+      }),
+      this.listConfirmedAthletes(event.id),
+    ]);
+    return this.toDetail(event, confirmedCount, confirmedAthletes);
   }
 
   async route(id: string) {
@@ -172,7 +186,10 @@ export class EventsService {
       },
       include: {
         distances: { orderBy: { createdAt: 'asc' } },
+        lots: { orderBy: { number: 'asc' } },
         route: true,
+        checkout: true,
+        organization: true,
       },
     });
 
@@ -259,7 +276,52 @@ export class EventsService {
     };
   }
 
-  private toDetail(event: EventWithDistances) {
+  private async listConfirmedAthletes(eventId: string) {
+    const rows = await this.prisma.registration.findMany({
+      where: {
+        eventId,
+        status: RegistrationStatus.CONFIRMED,
+        user: { deletedAt: null },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 12,
+      select: {
+        user: {
+          select: {
+            profile: {
+              select: { name: true, avatarUrl: true, privateProfile: true },
+            },
+          },
+        },
+      },
+    });
+
+    const athletes: Array<{ name: string; avatarUrl: string | null }> = [];
+    for (const row of rows) {
+      const profile = row.user.profile;
+      if (!profile || profile.privateProfile) continue;
+      athletes.push({ name: profile.name, avatarUrl: profile.avatarUrl });
+      if (athletes.length === 4) break;
+    }
+    return athletes;
+  }
+
+  private toDetail(
+    event: EventWithDistances,
+    confirmedCount: number,
+    confirmedAthletes: Array<{ name: string; avatarUrl: string | null }>,
+  ) {
+    const totalVacancies = event.distances.reduce<number | null>((acc, distance) => {
+      if (distance.totalVacancies == null) return acc;
+      return (acc ?? 0) + distance.totalVacancies;
+    }, null);
+    const remainingSpots =
+      totalVacancies == null ? null : Math.max(totalVacancies - confirmedCount, 0);
+    const checkoutToken =
+      event.checkout?.active && event.checkout.published
+        ? event.checkout.publicToken
+        : null;
+
     return {
       ...this.toListItem(event),
       description: event.description,
@@ -278,6 +340,23 @@ export class EventsService {
       acceptBoleto: event.acceptBoleto,
       distances: event.distances.map((distance) => this.toDistanceDto(distance)),
       route: this.toRouteDto(event),
+      confirmedCount,
+      confirmedAthletes,
+      remainingSpots,
+      checkoutToken,
+      organizationName: event.organization.name,
+      organizationVerified: event.organization.kycStatus === KycStatus.APPROVED,
+      lots: event.lots.map((lot) => ({
+        id: lot.id,
+        number: lot.number,
+        name: lot.name,
+        priceCents: lot.priceCents,
+        startsAt: lot.startsAt?.toISOString() ?? null,
+        endsAt: lot.endsAt?.toISOString() ?? null,
+        totalVacancies: lot.totalVacancies,
+        soldCount: lot.soldCount,
+        status: lot.status,
+      })),
     };
   }
 

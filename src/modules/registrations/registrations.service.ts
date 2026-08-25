@@ -12,6 +12,7 @@ import {
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthenticatedUser } from '../auth/types/auth.types';
+import { normalizeCheckoutConfig } from '../organizer/checkout/checkout-config';
 import {
   CancelRegistrationDto,
   CreateRegistrationDto,
@@ -170,6 +171,9 @@ export class RegistrationsService {
       throw new ConflictException('Você já possui inscrição ativa neste evento');
     }
 
+    const extras = await this.resolveExtras(event.id, dto.extraIds);
+    const athleteProfile = this.buildAthleteProfile(dto);
+
     const created = await this.prisma.registration.create({
       data: {
         userId: user.id,
@@ -182,6 +186,9 @@ export class RegistrationsService {
         emergencyName: dto.emergencyName,
         emergencyPhone: dto.emergencyPhone,
         emergencyRelation: dto.emergencyRelation,
+        athleteProfile: athleteProfile as Prisma.InputJsonValue,
+        extras: extras as Prisma.InputJsonValue,
+        waiverAcceptedAt: dto.waiverAccepted ? new Date() : null,
         kitInfo: `A retirada do kit do ${event.title} acontece nos dias anteriores à prova, das 10h às 20h.`,
       },
       include: {
@@ -250,6 +257,34 @@ export class RegistrationsService {
 
   private generateQrCode(): string {
     return `BV-${randomBytes(4).toString('hex').toUpperCase()}`;
+  }
+
+  private buildAthleteProfile(dto: CreateRegistrationDto) {
+    const profile: Record<string, string> = {};
+    if (dto.shirtSize?.trim()) profile.shirtSize = dto.shirtSize.trim();
+    if (dto.teamName?.trim()) profile.teamName = dto.teamName.trim();
+    if (dto.bloodType?.trim()) profile.bloodType = dto.bloodType.trim();
+    if (dto.estimatedTime?.trim()) profile.estimatedTime = dto.estimatedTime.trim();
+    if (dto.athletePhone?.trim()) profile.phone = dto.athletePhone.trim();
+    if (dto.birthDate?.trim()) profile.birthDate = dto.birthDate.trim();
+    return profile;
+  }
+
+  private async resolveExtras(eventId: string, extraIds?: string[]) {
+    if (!extraIds?.length) return [];
+    const checkout = await this.prisma.eventCheckout.findUnique({
+      where: { eventId },
+    });
+    if (!checkout?.published) return [];
+    const config = normalizeCheckoutConfig(checkout.published);
+    const wanted = new Set(extraIds);
+    return config.extras
+      .filter((extra) => extra.enabled && wanted.has(extra.id))
+      .map((extra) => ({
+        extraId: extra.id,
+        title: extra.title,
+        priceCents: extra.priceCents,
+      }));
   }
 
   private toDto(row: RegistrationWithRelations) {

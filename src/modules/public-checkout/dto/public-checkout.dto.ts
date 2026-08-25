@@ -1,0 +1,132 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { PaymentMethod } from '@prisma/client';
+import {
+  ArrayUnique,
+  IsArray,
+  IsBoolean,
+  IsEmail,
+  IsEnum,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
+
+export class PublicCheckoutQuoteRequestDto {
+  @ApiProperty({ format: 'uuid' })
+  @IsUUID()
+  distanceId!: string;
+
+  @ApiProperty({ enum: PaymentMethod, example: PaymentMethod.PIX })
+  @IsEnum(PaymentMethod)
+  method!: PaymentMethod;
+
+  @ApiPropertyOptional({ example: 'BORA10' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  couponCode?: string;
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @IsString({ each: true })
+  extraIds?: string[];
+}
+
+export class PublicCheckoutPurchaseRequestDto {
+  @ApiProperty({ example: 'Ana Souza' })
+  @IsString()
+  @MinLength(3)
+  @MaxLength(120)
+  name!: string;
+
+  @ApiProperty({ example: 'ana@email.com' })
+  @IsEmail()
+  @MaxLength(180)
+  email!: string;
+
+  @ApiProperty({ example: 'ana@email.com' })
+  @IsEmail()
+  @MaxLength(180)
+  emailConfirmation!: string;
+
+  @ApiProperty({ example: '529.982.247-25' })
+  @IsString()
+  @MaxLength(14)
+  cpf!: string;
+
+  @ApiProperty({ example: '(71) 99999-0000' })
+  @IsString()
+  @MaxLength(20)
+  phone!: string;
+
+  @ApiProperty({ format: 'uuid' })
+  @IsUUID()
+  distanceId!: string;
+
+  @ApiProperty({ enum: PaymentMethod })
+  @IsEnum(PaymentMethod)
+  method!: PaymentMethod;
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @IsString({ each: true })
+  extraIds?: string[];
+
+  @ApiPropertyOptional({ example: 'BORA10' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  couponCode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(8)
+  shirtSize?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  emergencyName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  emergencyPhone?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  teamName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(8)
+  bloodType?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  estimatedTime?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(10)
+  birthDate?: string;
+
+  @ApiProperty()
+  @IsBoolean()
+  waiverAccepted!: boolean;
+}

@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { CouponType, PaymentMethod, PaymentStatus } from '@prisma/client';
 import {
+  IsArray,
   IsEnum,
   IsOptional,
   IsString,
@@ -26,6 +27,12 @@ export class PaymentQuoteRequestDto {
   @IsString()
   @MaxLength(40)
   couponCode?: string;
+
+  @ApiPropertyOptional({ type: [String], description: 'IDs das ofertas extras' })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  extraIds?: string[];
 }
 
 export class PaymentQuoteResponseDto {
@@ -109,6 +116,12 @@ export class CheckoutRequestDto {
   @IsOptional()
   @IsUUID()
   savedPaymentMethodId?: string;
+
+  @ApiPropertyOptional({ type: [String], description: 'IDs das ofertas extras' })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  extraIds?: string[];
 }
 
 export class PaymentStatusDto {

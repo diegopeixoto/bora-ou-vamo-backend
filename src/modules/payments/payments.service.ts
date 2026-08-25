@@ -17,6 +17,7 @@ import {
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthenticatedUser } from '../auth/types/auth.types';
+import { normalizeCheckoutConfig } from '../organizer/checkout/checkout-config';
 import { assignBibIfNeeded } from '../registrations/bib-assignment';
 import {
   CheckoutRequestDto,
@@ -43,7 +44,13 @@ export class PaymentsService {
   async quote(user: AuthenticatedUser, dto: PaymentQuoteRequestDto) {
     void user;
     const { inscriptionCents, discountCents, feeCents, totalCents } =
-      await this.computeQuote(dto.eventId, dto.distanceId, dto.method, dto.couponCode);
+      await this.computeQuote(
+        dto.eventId,
+        dto.distanceId,
+        dto.method,
+        dto.couponCode,
+        dto.extraIds,
+      );
 
     return {
       inscriptionCents,
@@ -141,11 +148,16 @@ export class PaymentsService {
       throw new BadRequestException('Inscrição sem distância');
     }
 
+    const extraIds = dto.extraIds?.length
+      ? dto.extraIds
+      : this.readStoredExtraIds(registration.extras);
+
     const quote = await this.computeQuote(
       registration.eventId,
       registration.distanceId,
       dto.method,
       dto.couponCode,
+      extraIds,
     );
 
     const coupon = dto.couponCode
@@ -378,6 +390,7 @@ export class PaymentsService {
     distanceId: string,
     method: PaymentMethod,
     couponCode?: string,
+    extraIds?: string[],
   ) {
     const distance = await this.prisma.eventDistance.findFirst({
       where: { id: distanceId, eventId },
@@ -389,6 +402,7 @@ export class PaymentsService {
     }
 
     const inscriptionCents = distance.priceCents;
+    const extrasCents = await this.sumPublishedExtras(eventId, extraIds);
     const coupon = couponCode
       ? await this.findValidCoupon(couponCode, eventId)
       : null;
@@ -399,9 +413,46 @@ export class PaymentsService {
 
     const discountCents = coupon ? this.calcDiscount(coupon, inscriptionCents) : 0;
     const feeCents = method === PaymentMethod.PIX ? 0 : CARD_BOLETO_FEE_CENTS;
-    const totalCents = Math.max(inscriptionCents - discountCents, 0) + feeCents;
+    const totalCents =
+      Math.max(inscriptionCents - discountCents, 0) + extrasCents + feeCents;
 
-    return { inscriptionCents, discountCents, feeCents, totalCents, coupon };
+    return { inscriptionCents, discountCents, feeCents, totalCents, coupon, extrasCents };
+  }
+
+  computeCheckoutQuote(
+    eventId: string,
+    distanceId: string,
+    method: PaymentMethod,
+    couponCode?: string,
+    extraIds?: string[],
+  ) {
+    return this.computeQuote(eventId, distanceId, method, couponCode, extraIds);
+  }
+
+  private async sumPublishedExtras(eventId: string, extraIds?: string[]) {
+    if (!extraIds?.length) return 0;
+    const checkout = await this.prisma.eventCheckout.findUnique({
+      where: { eventId },
+    });
+    if (!checkout?.published) return 0;
+    const config = normalizeCheckoutConfig(checkout.published);
+    const wanted = new Set(extraIds);
+    return config.extras
+      .filter((extra) => extra.enabled && wanted.has(extra.id))
+      .reduce((sum, extra) => sum + extra.priceCents, 0);
+  }
+
+  private readStoredExtraIds(value: Prisma.JsonValue | null): string[] {
+    if (!Array.isArray(value)) return [];
+    return value
+      .map((item) => {
+        if (item && typeof item === 'object' && 'extraId' in item) {
+          const extraId = (item as { extraId?: unknown }).extraId;
+          return typeof extraId === 'string' ? extraId : null;
+        }
+        return typeof item === 'string' ? item : null;
+      })
+      .filter((id): id is string => Boolean(id));
   }
 
   private calcDiscount(

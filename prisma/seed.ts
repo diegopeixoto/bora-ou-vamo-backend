@@ -20,6 +20,11 @@ import {
 import * as bcrypt from 'bcryptjs';
 import { DEFAULT_EMAIL_TEMPLATES } from '../src/modules/email/email-defaults';
 import { buildOrlaRoute } from '../src/modules/events/route-builder';
+import {
+  createDefaultCheckoutConfig,
+  generateCheckoutPublicToken,
+  type CheckoutConfig,
+} from '../src/modules/organizer/checkout/checkout-config';
 
 const prisma = new PrismaClient();
 const ORLA_START = { lat: -13.0104, lng: -38.5325 };
@@ -392,6 +397,13 @@ async function seedRichProducer() {
     },
   });
 
+  await prisma.eventCheckoutVersion.deleteMany({
+    where: { eventId: { in: [meiaMaratona.id, desafioPast.id, trailDraft.id] } },
+  });
+  await prisma.eventCheckout.deleteMany({
+    where: { eventId: { in: [meiaMaratona.id, desafioPast.id, trailDraft.id] } },
+  });
+
   await prisma.eventDistance.deleteMany({
     where: { eventId: { in: [meiaMaratona.id, trailDraft.id, desafioPast.id] } },
   });
@@ -501,6 +513,8 @@ async function seedRichProducer() {
       status: LotStatus.CLOSED,
     },
   });
+
+  await seedMeiaCheckout(meiaMaratona.id, organizer.id);
 
   await prisma.coupon.deleteMany({
     where: {
@@ -1687,6 +1701,21 @@ async function seedAthleteExperienceData() {
       },
     });
 
+    const existingCheckout = await prisma.eventCheckout.findUnique({
+      where: { eventId: event.id },
+    });
+    if (!existingCheckout) {
+      const checkoutConfig = createDefaultCheckoutConfig();
+      await prisma.eventCheckout.create({
+        data: {
+          eventId: event.id,
+          publicToken: generateCheckoutPublicToken(),
+          draft: checkoutConfig as Prisma.InputJsonValue,
+          published: checkoutConfig as Prisma.InputJsonValue,
+        },
+      });
+    }
+
     if (item.slug === 'treino-coletivo-funcional-2026') {
       await prisma.registration.create({
         data: {
@@ -1720,6 +1749,135 @@ async function seedAthleteExperienceData() {
       });
     }
   }
+}
+
+async function seedMeiaCheckout(eventId: string, publisherUserId: string) {
+  const extras = [
+    {
+      id: 'extra-fotos',
+      type: 'photos' as const,
+      title: 'Leve também: suas fotos oficiais da prova',
+      description:
+        'Todas as fotos em que você aparece, sem marca d\'água, liberadas em até 48 h depois da prova.',
+      priceCents: 2990,
+      costCents: 400,
+      maxQuantity: null,
+      enabled: true,
+    },
+    {
+      id: 'extra-camiseta',
+      type: 'shirt' as const,
+      title: 'Camiseta extra',
+      description: 'Mais uma camiseta oficial no mesmo tamanho da inscrição.',
+      priceCents: 6900,
+      costCents: 2200,
+      maxQuantity: null,
+      enabled: true,
+    },
+    {
+      id: 'extra-seguro',
+      type: 'insurance' as const,
+      title: 'Seguro do atleta',
+      description: 'Cobertura no percurso para imprevistos no dia da prova.',
+      priceCents: 1200,
+      costCents: 400,
+      maxQuantity: null,
+      enabled: true,
+    },
+    {
+      id: 'extra-translado',
+      type: 'transfer' as const,
+      title: 'Translado ida e volta',
+      description: 'Van da praça até a largada, com horário marcado.',
+      priceCents: 3500,
+      costCents: 1800,
+      maxQuantity: 80,
+      enabled: false,
+    },
+  ];
+
+  const published: CheckoutConfig = structuredClone({
+    ...createDefaultCheckoutConfig(),
+    extras,
+  });
+  published.blocks.coupon.enabled = false;
+  published.blocks.banner.enabled = true;
+  published.fields.shirtSize = true;
+
+  const draft: CheckoutConfig = structuredClone(published);
+  draft.blocks.coupon.enabled = true;
+  draft.blocks.banner.enabled = false;
+
+  const checkout = await prisma.eventCheckout.create({
+    data: {
+      eventId,
+      publicToken: generateCheckoutPublicToken(),
+      draft: draft as Prisma.InputJsonValue,
+      published: published as Prisma.InputJsonValue,
+    },
+  });
+
+  const versions = [
+    {
+      name: 'Publicação inicial',
+      changeSummary: 'Checkout padrão do evento',
+      publishedAt: daysFromNow(-104),
+      conversionBefore: null,
+      conversionAfter: 2.9,
+      visits: 420,
+    },
+    {
+      name: 'Menos campos',
+      changeSummary: 'Tipo sanguíneo e estimativa de tempo desligados',
+      publishedAt: daysFromNow(-89),
+      conversionBefore: 2.9,
+      conversionAfter: 3.6,
+      visits: 610,
+    },
+    {
+      name: 'Cronômetro do lote 2',
+      changeSummary: 'Cronômetro ligado · texto alterado',
+      publishedAt: daysFromNow(-84),
+      conversionBefore: 3.6,
+      conversionAfter: 4.1,
+      visits: 740,
+    },
+    {
+      name: 'Fotos oficiais no checkout',
+      changeSummary: 'Order bump “Fotos oficiais” criado',
+      publishedAt: daysFromNow(0),
+      conversionBefore: 4.1,
+      conversionAfter: 4.8,
+      visits: 180,
+    },
+  ];
+
+  const createdVersions = [];
+  for (const version of versions) {
+    createdVersions.push(
+      await prisma.eventCheckoutVersion.create({
+        data: {
+          eventId,
+          checkoutId: checkout.id,
+          name: version.name,
+          snapshot: published as Prisma.InputJsonValue,
+          changeSummary: version.changeSummary,
+          publishedAt: version.publishedAt,
+          publishedByUserId: publisherUserId,
+          publishedByName: 'Marina Santos',
+          conversionBefore: version.conversionBefore,
+          conversionAfter: version.conversionAfter,
+          visits: version.visits,
+        },
+      }),
+    );
+  }
+
+  const live = createdVersions[createdVersions.length - 1];
+  await prisma.eventCheckout.update({
+    where: { id: checkout.id },
+    data: { publishedVersionId: live.id },
+  });
 }
 
 main()

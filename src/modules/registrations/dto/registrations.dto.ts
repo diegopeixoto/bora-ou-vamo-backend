@@ -1,6 +1,13 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { RegistrationStatus } from '@prisma/client';
-import { IsOptional, IsString, IsUUID } from 'class-validator';
+import {
+  IsArray,
+  IsBoolean,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+} from 'class-validator';
 import { PaginationMetaDto } from '../../../common/dto/api-response.dto';
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 import { EventListItemDto } from '../../events/dto/events.dto';
@@ -43,6 +50,53 @@ export class CreateRegistrationDto {
   @IsOptional()
   @IsString()
   emergencyRelation?: string;
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  extraIds?: string[];
+
+  @ApiPropertyOptional({ example: 'M' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(8)
+  shirtSize?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  teamName?: string;
+
+  @ApiPropertyOptional({ example: 'O+' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(8)
+  bloodType?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  estimatedTime?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  athletePhone?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  birthDate?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  waiverAccepted?: boolean;
 }
 
 export class RegistrationDto {

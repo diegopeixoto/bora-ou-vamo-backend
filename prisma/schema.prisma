@@ -336,14 +336,16 @@ model Event {
   updatedAt            DateTime        @updatedAt
   deletedAt            DateTime?
 
-  organization  Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  distances     EventDistance[]
-  lots          EventLot[]
-  route         EventRoute?
-  registrations Registration[]
-  coupons       Coupon[]
-  payout        EventPayout?
-  campaigns     Campaign[]
+  organization      Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  distances         EventDistance[]
+  lots              EventLot[]
+  route             EventRoute?
+  registrations     Registration[]
+  coupons           Coupon[]
+  payout            EventPayout?
+  campaigns         Campaign[]
+  checkout          EventCheckout?
+  checkoutVersions  EventCheckoutVersion[]
 
   @@index([startsAt, city, status])
   @@index([organizationId, status])
@@ -425,6 +427,9 @@ model Registration {
   emergencyName      String?
   emergencyPhone     String?
   emergencyRelation  String?
+  athleteProfile     Json?
+  extras             Json?
+  waiverAcceptedAt   DateTime?
   checkedInAt        DateTime?
   paidAt             DateTime?
   cancelledAt        DateTime?
@@ -505,6 +510,45 @@ model SavedPaymentMethod {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+}
+
+model EventCheckout {
+  id                 String    @id @default(uuid())
+  eventId            String    @unique
+  publicToken        String    @unique
+  active             Boolean   @default(true)
+  draft              Json
+  published          Json?
+  publishedVersionId String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  event    Event                   @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  versions EventCheckoutVersion[]
+
+  @@index([eventId])
+}
+
+model EventCheckoutVersion {
+  id                String   @id @default(uuid())
+  eventId           String
+  checkoutId        String
+  name              String
+  snapshot          Json
+  changeSummary     String
+  publishedAt       DateTime @default(now())
+  publishedByUserId String?
+  publishedByName   String
+  conversionBefore  Float?
+  conversionAfter   Float?
+  visits            Int      @default(0)
+  createdAt         DateTime @default(now())
+
+  event    Event         @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  checkout EventCheckout @relation(fields: [checkoutId], references: [id], onDelete: Cascade)
+
+  @@index([eventId, publishedAt])
+  @@index([checkoutId, publishedAt])
 }
 
 model EventPayout {
