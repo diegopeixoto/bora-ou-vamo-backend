@@ -39,6 +39,36 @@ type EventForPublicCheckout = Prisma.EventGetPayload<{
   };
 }>;
 
+const PURCHASE_INCLUDE = {
+  coupon: true,
+  registration: {
+    include: {
+      distance: { select: { label: true, priceCents: true } },
+      event: {
+        select: {
+          title: true,
+          slug: true,
+          checkout: { select: { publicToken: true } },
+        },
+      },
+    },
+  },
+} satisfies Prisma.PaymentInclude;
+
+type PurchaseRow = Prisma.PaymentGetPayload<{ include: typeof PURCHASE_INCLUDE }>;
+
+const CHECKOUT_LOOKUP_INCLUDE = {
+  event: {
+    include: {
+      distances: { orderBy: { createdAt: 'asc' as const } },
+      lots: { orderBy: { number: 'asc' as const } },
+      checkout: true,
+    },
+  },
+} satisfies Prisma.EventCheckoutInclude;
+const PIX_TTL_MS = 15 * 60 * 1000;
+const BOLETO_DUE_DAYS = 3;
+
 type CheckoutUnavailableCode =
   | 'CHECKOUT_INVALID'
   | 'CHECKOUT_NOT_FOUND'
@@ -132,17 +162,14 @@ export class PublicCheckoutService {
 
     const existingPayment = await this.prisma.payment.findUnique({
       where: { idempotencyKey: idempotencyKey.trim() },
-      include: {
-        coupon: true,
-        registration: { include: { event: { include: { checkout: true } } } },
-      },
+      include: PURCHASE_INCLUDE,
     });
     if (existingPayment) {
       const existingToken = existingPayment.registration.event.checkout?.publicToken;
-      if (existingToken !== token) {
+      if (existingToken !== ctx.checkout.publicToken) {
         throw new BadRequestException('Idempotency-Key já utilizada');
       }
-      return this.toPurchaseDto(existingPayment, token, ctx.config);
+      return this.toPurchaseDto(existingPayment, ctx.checkout.publicToken, ctx.config);
     }
 
     const user = await this.findOrCreateGuestBuyer(buyer);
@@ -244,10 +271,10 @@ export class PublicCheckoutService {
 
     const stored = await this.prisma.payment.findUniqueOrThrow({
       where: { id: payment.id },
-      include: { registration: true, coupon: true },
+      include: PURCHASE_INCLUDE,
     });
 
-    return this.toPurchaseDto(stored, token, ctx.config);
+    return this.toPurchaseDto(stored, ctx.checkout.publicToken, ctx.config);
   }
 
   async purchaseStatus(token: string, paymentId: string, accessKey?: string) {
@@ -258,10 +285,7 @@ export class PublicCheckoutService {
       });
     }
 
-    const checkout = await this.prisma.eventCheckout.findUnique({
-      where: { publicToken: token },
-      include: { event: true },
-    });
+    const checkout = await this.findCheckoutByRef(token);
     if (!checkout) {
       throw new NotFoundException({
         code: 'CHECKOUT_NOT_FOUND',
@@ -274,9 +298,9 @@ export class PublicCheckoutService {
         id: paymentId,
         registration: { eventId: checkout.eventId },
       },
-      include: { registration: true, coupon: true },
+      include: PURCHASE_INCLUDE,
     });
-    if (!payment || !this.accessKeyMatches(payment.id, token, accessKey)) {
+    if (!payment || !this.accessKeyMatches(payment.id, checkout.publicToken, accessKey)) {
       throw new NotFoundException({
         code: 'CHECKOUT_NOT_FOUND',
         message: 'Pedido não encontrado',
@@ -287,27 +311,30 @@ export class PublicCheckoutService {
       ? normalizeCheckoutConfig(checkout.published)
       : createDefaultCheckoutConfig();
 
-    return this.toPurchaseDto(payment, token, config);
+    return this.toPurchaseDto(payment, checkout.publicToken, config);
+  }
+
+  private async findCheckoutByRef(ref: string) {
+    const normalized = ref.trim();
+    if (!normalized) return null;
+    const byToken = await this.prisma.eventCheckout.findUnique({
+      where: { publicToken: normalized },
+      include: CHECKOUT_LOOKUP_INCLUDE,
+    });
+    if (byToken) return byToken;
+    return this.prisma.eventCheckout.findFirst({
+      where: { event: { slug: normalized, deletedAt: null } },
+      include: CHECKOUT_LOOKUP_INCLUDE,
+    });
   }
 
   private async requireAvailableCheckout(token: string) {
     const normalized = token?.trim() ?? '';
-    if (!normalized || normalized.length < 16) {
+    if (!normalized) {
       this.fail('CHECKOUT_INVALID', 'Checkout inválido', HttpStatus.BAD_REQUEST);
     }
 
-    const checkout = await this.prisma.eventCheckout.findUnique({
-      where: { publicToken: normalized },
-      include: {
-        event: {
-          include: {
-            distances: { orderBy: { createdAt: 'asc' } },
-            lots: { orderBy: { number: 'asc' } },
-            checkout: true,
-          },
-        },
-      },
-    });
+    const checkout = await this.findCheckoutByRef(normalized);
 
     if (!checkout?.event || checkout.event.deletedAt) {
       this.fail('CHECKOUT_NOT_FOUND', 'Checkout não encontrado', HttpStatus.NOT_FOUND);
@@ -616,6 +643,7 @@ export class PublicCheckoutService {
       acceptPix: event.acceptPix,
       acceptCard: event.acceptCard,
       acceptBoleto: event.acceptBoleto,
+      maxCardInstallments: event.maxCardInstallments,
       currentLot: currentLot
         ? {
             id: currentLot.id,
@@ -642,14 +670,26 @@ export class PublicCheckoutService {
     };
   }
 
-  private toPurchaseDto(
-    payment: Prisma.PaymentGetPayload<{
-      include: { registration: true; coupon: true };
-    }>,
-    token: string,
-    config: CheckoutConfig,
-  ) {
+  private toPurchaseDto(payment: PurchaseRow, token: string, config: CheckoutConfig) {
     const purchaseStatus = this.mapPurchaseStatus(payment.status);
+    const extras = this.readPurchaseExtras(payment.registration.extras);
+    const extrasCents = extras.reduce((sum, extra) => sum + extra.priceCents, 0);
+    const inscriptionCents =
+      payment.registration.distance?.priceCents ??
+      Math.max(payment.amountCents - extrasCents - payment.feeCents + payment.discountCents, 0);
+    const buyer = this.readPurchaseBuyer(payment.registration.athleteProfile);
+    const distanceLabel = payment.registration.distance?.label ?? null;
+    const items = [
+      {
+        title: distanceLabel
+          ? `Inscrição · ${distanceLabel}`
+          : payment.registration.event.title,
+        priceCents: inscriptionCents,
+      },
+      ...extras,
+    ];
+    const createdAt = payment.createdAt.toISOString();
+
     return {
       paymentId: payment.id,
       registrationId: payment.registrationId,
@@ -659,12 +699,55 @@ export class PublicCheckoutService {
       amountCents: payment.amountCents,
       feeCents: payment.feeCents,
       discountCents: payment.discountCents,
+      inscriptionCents,
+      extrasCents,
+      items,
       pixPayload: payment.pixPayload,
       boletoUrl: payment.boletoUrl,
       boletoBarcode: payment.boletoBarcode,
+      pixExpiresAt:
+        payment.method === PaymentMethod.PIX
+          ? new Date(payment.createdAt.getTime() + PIX_TTL_MS).toISOString()
+          : null,
+      boletoDueAt:
+        payment.method === PaymentMethod.BOLETO
+          ? new Date(
+              payment.createdAt.getTime() + BOLETO_DUE_DAYS * 24 * 60 * 60 * 1000,
+            ).toISOString()
+          : null,
+      createdAt,
+      eventTitle: payment.registration.event.title,
+      eventSlug: payment.registration.event.slug,
+      buyerName: buyer.name,
+      buyerEmail: buyer.email,
+      buyerPhone: buyer.phone,
       thankYouMessage: config.thankYouMessage,
       redirectUrl:
         purchaseStatus === 'paid' ? this.safeRedirect(config.backRedirectUrl) : null,
+    };
+  }
+
+  private readPurchaseExtras(value: Prisma.JsonValue | null) {
+    if (!Array.isArray(value)) return [] as Array<{ title: string; priceCents: number }>;
+    return value.flatMap((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
+      const title = 'title' in item && typeof item.title === 'string' ? item.title : null;
+      const priceCents =
+        'priceCents' in item && typeof item.priceCents === 'number' ? item.priceCents : null;
+      if (!title || priceCents == null) return [];
+      return [{ title, priceCents }];
+    });
+  }
+
+  private readPurchaseBuyer(value: Prisma.JsonValue | null) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      return { name: '', email: '', phone: '' };
+    }
+    const record = value as Record<string, unknown>;
+    return {
+      name: typeof record.name === 'string' ? record.name : '',
+      email: typeof record.email === 'string' ? record.email : '',
+      phone: typeof record.phone === 'string' ? record.phone : '',
     };
   }
 

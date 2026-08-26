@@ -26,6 +26,7 @@ import {
   IsString,
   IsUUID,
   MaxLength,
+  Max,
   Min,
   MinLength,
   ValidateNested,
@@ -502,6 +503,14 @@ export class CreateOrganizerEventDto {
   @IsBoolean()
   acceptBoleto?: boolean;
 
+  @ApiPropertyOptional({ example: 3, description: 'Máximo de parcelas no cartão (1 a 12)' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(12)
+  maxCardInstallments?: number;
+
   @ApiPropertyOptional({ example: true, description: 'Utilizar número de peito' })
   @IsOptional()
   @IsBoolean()
@@ -670,6 +679,18 @@ export class OrganizerEventDto {
 
   @ApiPropertyOptional({ nullable: true, example: 1001 })
   bibStartNumber!: number | null;
+
+  @ApiProperty({ example: true })
+  acceptPix!: boolean;
+
+  @ApiProperty({ example: true })
+  acceptCard!: boolean;
+
+  @ApiProperty({ example: false })
+  acceptBoleto!: boolean;
+
+  @ApiProperty({ example: 3 })
+  maxCardInstallments!: number;
 
   @ApiProperty({ type: [OrganizerEventDistanceDto] })
   distances!: OrganizerEventDistanceDto[];

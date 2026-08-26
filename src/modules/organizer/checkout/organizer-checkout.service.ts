@@ -322,6 +322,7 @@ export class OrganizerCheckoutService {
       acceptPix: event.acceptPix,
       acceptCard: event.acceptCard,
       acceptBoleto: event.acceptBoleto,
+      maxCardInstallments: event.maxCardInstallments,
       currentLot: currentLot ? this.toLotPreview(currentLot) : null,
       nextLot: nextLot ? this.toLotPreview(nextLot) : null,
       distanceLabels: event.distances.map((distance) => distance.label),

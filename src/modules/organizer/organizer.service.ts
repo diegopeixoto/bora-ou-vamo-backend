@@ -238,6 +238,7 @@ export class OrganizerService {
         acceptPix: dto.acceptPix ?? true,
         acceptCard: dto.acceptCard ?? true,
         acceptBoleto: dto.acceptBoleto ?? false,
+        maxCardInstallments: this.clampCardInstallments(dto.maxCardInstallments),
         bibEnabled: bibConfig.bibEnabled,
         bibMode: bibConfig.bibMode,
         bibStartNumber: bibConfig.bibStartNumber,
@@ -428,6 +429,9 @@ export class OrganizerService {
           ...(dto.acceptCard !== undefined ? { acceptCard: dto.acceptCard } : {}),
           ...(dto.acceptBoleto !== undefined
             ? { acceptBoleto: dto.acceptBoleto }
+            : {}),
+          ...(dto.maxCardInstallments !== undefined
+            ? { maxCardInstallments: this.clampCardInstallments(dto.maxCardInstallments) }
             : {}),
           ...(bibConfig
             ? {
@@ -1491,6 +1495,11 @@ export class OrganizerService {
     return 0;
   }
 
+  private clampCardInstallments(value?: number) {
+    if (value == null || !Number.isFinite(value)) return 3;
+    return Math.min(12, Math.max(1, Math.round(value)));
+  }
+
   private toOrganizerEventDto(event: {
     id: string;
     slug: string;
@@ -1514,6 +1523,10 @@ export class OrganizerService {
     bibMode: import('@prisma/client').BibAssignmentMode | null;
     bibStartNumber: number | null;
     priceFromCents: number;
+    acceptPix: boolean;
+    acceptCard: boolean;
+    acceptBoleto: boolean;
+    maxCardInstallments: number;
     createdAt: Date;
     updatedAt: Date;
     distances: Array<{
@@ -1566,6 +1579,10 @@ export class OrganizerService {
       bibMode: event.bibMode,
       bibStartNumber: event.bibStartNumber,
       priceFromCents: event.priceFromCents,
+      acceptPix: event.acceptPix,
+      acceptCard: event.acceptCard,
+      acceptBoleto: event.acceptBoleto,
+      maxCardInstallments: event.maxCardInstallments,
       registrationsCount: event._count.registrations,
       revenueCents: 0,
       totalVacancies,

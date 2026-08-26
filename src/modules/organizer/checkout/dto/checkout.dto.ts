@@ -94,6 +94,9 @@ export class CheckoutPreviewDto {
   @ApiProperty()
   acceptBoleto!: boolean;
 
+  @ApiProperty({ example: 3 })
+  maxCardInstallments!: number;
+
   @ApiPropertyOptional({ type: CheckoutLotPreviewDto, nullable: true })
   currentLot!: CheckoutLotPreviewDto | null;
 

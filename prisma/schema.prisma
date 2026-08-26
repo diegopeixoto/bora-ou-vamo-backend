@@ -327,6 +327,7 @@ model Event {
   acceptPix            Boolean         @default(true)
   acceptCard           Boolean         @default(true)
   acceptBoleto         Boolean         @default(false)
+  maxCardInstallments  Int             @default(3)
   rejectionReason      String?
   bibEnabled           Boolean         @default(false)
   bibMode              BibAssignmentMode?
