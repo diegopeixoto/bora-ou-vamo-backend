@@ -87,6 +87,12 @@ export class MediaService {
   private readonly bucket: string;
   private readonly publicBaseUrl: string;
   private readonly client: S3Client | null;
+  /**
+   * Client separado so para assinar leitura. O SigV4 assina o host, entao a
+   * assinatura precisa ser calculada contra o endpoint publico — assinar com
+   * o endpoint interno geraria um link que so funciona dentro da rede docker.
+   */
+  private readonly signingClient: S3Client | null;
 
   constructor(private readonly config: ConfigService) {
     this.bucket = this.config.get<string>('S3_BUCKET', '');
@@ -103,17 +109,50 @@ export class MediaService {
         'Storage nao configurado (S3_ENDPOINT/S3_ACCESS_KEY/S3_SECRET_KEY/S3_BUCKET) - uploads desabilitados',
       );
       this.client = null;
+      this.signingClient = null;
       return;
     }
 
+    const region = this.config.get<string>('S3_REGION', 'us-east-1');
+    // MinIO exige path-style; R2 e S3 usam virtual-host. Fica em env para
+    // que trocar de provider nao exija mudanca de codigo.
+    const forcePathStyle = this.config.get<boolean>('S3_FORCE_PATH_STYLE', true);
+    const credentials = { accessKeyId, secretAccessKey };
+
     this.client = new S3Client({
       endpoint,
-      region: this.config.get<string>('S3_REGION', 'us-east-1'),
-      // MinIO exige path-style; R2 e S3 usam virtual-host. Fica em env para
-      // que trocar de provider nao exija mudanca de codigo.
-      forcePathStyle: this.config.get<boolean>('S3_FORCE_PATH_STYLE', true),
-      credentials: { accessKeyId, secretAccessKey },
+      region,
+      forcePathStyle,
+      credentials,
     });
+
+    const publicEndpoint = this.publicEndpointFor(this.publicBaseUrl);
+    this.signingClient =
+      publicEndpoint && publicEndpoint !== endpoint
+        ? new S3Client({
+            endpoint: publicEndpoint,
+            region,
+            forcePathStyle,
+            credentials,
+          })
+        : this.client;
+  }
+
+  /**
+   * Deriva o endpoint publico a partir da S3_PUBLIC_URL. Assume o formato
+   * path-style `<origin>/<bucket>`, que e o do MinIO. Se a url publica nao
+   * terminar no nome do bucket (caso de dominio custom no R2), devolve null e
+   * a assinatura cai de volta no client interno.
+   */
+  private publicEndpointFor(publicBaseUrl: string): string | null {
+    if (!publicBaseUrl) return null;
+    try {
+      const parsed = new URL(publicBaseUrl);
+      const path = parsed.pathname.replace(/^\/+|\/+$/g, '');
+      return path === this.bucket ? parsed.origin : null;
+    } catch {
+      return null;
+    }
   }
 
   async upload(
@@ -170,17 +209,49 @@ export class MediaService {
   }
 
   /**
+   * Le o objeto para streaming autenticado. Usado pela revisao de KYC: o
+   * bucket e privado e o MinIO nao tem rota publica, entao quem controla o
+   * acesso ao documento e o guard do endpoint, nao o segredo de uma url.
+   */
+  async getObject(storedUrl: string): Promise<{
+    body: NodeJS.ReadableStream;
+    contentType: string;
+    contentLength?: number;
+  } | null> {
+    const key = this.extractKey(storedUrl);
+    if (!key || !this.client) return null;
+
+    try {
+      const res = await this.client.send(
+        new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+      );
+      if (!res.Body) return null;
+      return {
+        body: res.Body as unknown as NodeJS.ReadableStream,
+        contentType: res.ContentType ?? 'application/octet-stream',
+        contentLength: res.ContentLength,
+      };
+    } catch (error) {
+      this.logger.error(
+        `Falha ao ler ${key} do storage`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      return null;
+    }
+  }
+
+  /**
    * Link temporario de leitura. O bucket e privado - documentos de KYC nao
    * podem ser acessiveis por quem tiver a URL, entao a revisao do admin
    * recebe um link assinado de curta duracao em vez da URL crua.
    */
   async createDownloadUrl(storedUrl: string): Promise<string | null> {
     const key = this.extractKey(storedUrl);
-    if (!key || !this.client) return null;
+    if (!key || !this.signingClient) return null;
 
     try {
       return await getSignedUrl(
-        this.client,
+        this.signingClient,
         new GetObjectCommand({ Bucket: this.bucket, Key: key }),
         { expiresIn: DOWNLOAD_URL_TTL_SECONDS },
       );

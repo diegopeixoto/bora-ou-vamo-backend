@@ -92,7 +92,8 @@ export class PlatformAdminService {
             org.kycRejectedDocuments,
           ).map(({ type, reason }) => ({ type, reason })),
           kycDocumentUrls: toKycDocumentUrls(org.kycDocumentUrls),
-          kycDocuments: await this.withSignedUrls(
+          kycDocuments: this.withViewerUrls(
+            org.id,
             parseKycDocuments(org.kycDocumentUrls),
           ),
           ownerName: owner?.profile?.name ?? '',
@@ -112,21 +113,44 @@ export class PlatformAdminService {
   }
 
   /**
-   * O bucket e privado, entao a URL guardada no banco nao abre no navegador.
-   * Troca cada uma por um link assinado de curta duracao. Documentos fora do
-   * storage configurado (ex.: `local://` legado) ficam com url null e a tela
-   * do admin mostra o item como indisponivel.
+   * O bucket e privado e o storage nao tem rota publica, entao a url guardada
+   * no banco nao abre no navegador. Troca cada uma pelo endpoint autenticado
+   * que faz o streaming do arquivo — quem controla o acesso e o guard de
+   * admin, nao o segredo da url. Documento fora do storage configurado
+   * (ex.: os `local://` legados) fica com url null e a tela mostra o item
+   * como indisponivel.
    */
-  private async withSignedUrls<T extends { url: string | null }>(
+  private withViewerUrls<T extends { url: string | null }>(
+    organizationId: string,
     docs: T[],
-  ): Promise<T[]> {
-    return Promise.all(
-      docs.map(async (doc) => {
-        if (!doc.url) return doc;
-        const signed = await this.media.createDownloadUrl(doc.url);
-        return { ...doc, url: signed };
-      }),
+  ): T[] {
+    return docs.map((doc, index) =>
+      doc.url && this.media.extractKey(doc.url)
+        ? {
+            ...doc,
+            url: `/admin/kyc/${organizationId}/documents/${index}`,
+          }
+        : { ...doc, url: null },
     );
+  }
+
+  /**
+   * Resolve o documento pelo indice que a listagem expos e devolve o stream.
+   */
+  async openKycDocument(organizationId: string, index: number) {
+    const org = await this.prisma.organization.findFirst({
+      where: { id: organizationId, deletedAt: null },
+      select: { kycDocumentUrls: true },
+    });
+    if (!org) throw new NotFoundException('Organizacao nao encontrada');
+
+    const doc = parseKycDocuments(org.kycDocumentUrls)[index];
+    if (!doc?.url) throw new NotFoundException('Documento nao encontrado');
+
+    const object = await this.media.getObject(doc.url);
+    if (!object) throw new NotFoundException('Arquivo indisponivel no storage');
+
+    return { ...object, fileName: doc.fileName };
   }
 
   async approveKyc(

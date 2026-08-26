@@ -7,6 +7,7 @@ import {
   Post,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import {
   ApiCreatedResponse,
@@ -16,7 +17,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
-import { Request } from 'express';
+import { Request, Response } from 'express';
 import { AuthRoles } from '../../common/decorators/auth-roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
@@ -93,6 +94,39 @@ export class PlatformAdminController {
   @ApiOkResponse({ type: KycReviewListResponseDto })
   listKyc(@Query() query: AdminKycQueryDto) {
     return this.platformAdminService.listKyc(query);
+  }
+
+  @Get('kyc/:organizationId/documents/:index')
+  @ApiOperation({
+    summary: 'Abrir documento de KYC (streaming autenticado)',
+    description:
+      'O bucket e privado e nao tem rota publica: o arquivo passa por aqui para que o acesso dependa do guard de admin.',
+  })
+  @ApiParam({ name: 'organizationId' })
+  @ApiParam({ name: 'index', description: 'Indice do documento na listagem' })
+  async openKycDocument(
+    @Param('organizationId') organizationId: string,
+    @Param('index') index: string,
+    @Res() res: Response,
+  ) {
+    const doc = await this.platformAdminService.openKycDocument(
+      organizationId,
+      Number.parseInt(index, 10),
+    );
+
+    res.setHeader('Content-Type', doc.contentType);
+    if (doc.contentLength != null) {
+      res.setHeader('Content-Length', String(doc.contentLength));
+    }
+    // inline para o <img>/<iframe> da tela de revisao renderizarem direto
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${doc.fileName.replace(/"/g, '')}"`,
+    );
+    // documento de identidade nunca deve encostar em cache compartilhado
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    doc.body.pipe(res);
   }
 
   @Post('kyc/:organizationId/approve')
