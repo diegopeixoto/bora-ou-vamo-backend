@@ -11,6 +11,7 @@ import { createHash, randomBytes } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthenticatedUser } from '../auth/types/auth.types';
 import { EmailService } from '../email/email.service';
+import { MediaService } from '../media/media.service';
 import { ListSystemLogsQueryDto } from '../system-logs/dto/system-logs.dto';
 import { SystemLogsService } from '../system-logs/system-logs.service';
 import {
@@ -35,6 +36,7 @@ export class PlatformAdminService {
     private readonly prisma: PrismaService,
     private readonly emailService: EmailService,
     private readonly systemLogs: SystemLogsService,
+    private readonly media: MediaService,
   ) {}
 
   listLogs(query: ListSystemLogsQueryDto) {
@@ -71,7 +73,8 @@ export class PlatformAdminService {
     ]);
 
     return {
-      data: rows.map((org) => {
+      data: await Promise.all(
+        rows.map(async (org) => {
         const owner = org.members[0]?.user;
         return {
           organizationId: org.id,
@@ -89,13 +92,16 @@ export class PlatformAdminService {
             org.kycRejectedDocuments,
           ).map(({ type, reason }) => ({ type, reason })),
           kycDocumentUrls: toKycDocumentUrls(org.kycDocumentUrls),
-          kycDocuments: parseKycDocuments(org.kycDocumentUrls),
+          kycDocuments: await this.withSignedUrls(
+            parseKycDocuments(org.kycDocumentUrls),
+          ),
           ownerName: owner?.profile?.name ?? '',
           ownerEmail: owner?.email ?? org.email,
           ownerPhone: owner?.phone ?? null,
           ownerUserId: owner?.id ?? null,
         };
-      }),
+        }),
+      ),
       meta: {
         page,
         limit,
@@ -103,6 +109,24 @@ export class PlatformAdminService {
         totalPages: Math.max(1, Math.ceil(total / limit)),
       },
     };
+  }
+
+  /**
+   * O bucket e privado, entao a URL guardada no banco nao abre no navegador.
+   * Troca cada uma por um link assinado de curta duracao. Documentos fora do
+   * storage configurado (ex.: `local://` legado) ficam com url null e a tela
+   * do admin mostra o item como indisponivel.
+   */
+  private async withSignedUrls<T extends { url: string | null }>(
+    docs: T[],
+  ): Promise<T[]> {
+    return Promise.all(
+      docs.map(async (doc) => {
+        if (!doc.url) return doc;
+        const signed = await this.media.createDownloadUrl(doc.url);
+        return { ...doc, url: signed };
+      }),
+    );
   }
 
   async approveKyc(

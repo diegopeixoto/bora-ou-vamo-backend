@@ -1,58 +1,38 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import {
-  IsIn,
-  IsInt,
-  IsOptional,
-  IsString,
-  IsUUID,
-  Max,
-  Min,
-} from 'class-validator';
+import { ApiProperty } from '@nestjs/swagger';
+import { IsIn, IsString } from 'class-validator';
+import { UPLOAD_PURPOSES } from '../media.service';
 
-export class CreateUploadUrlDto {
-  @ApiProperty({ example: 'image/jpeg' })
+export class UploadFileDto {
+  @ApiProperty({
+    enum: UPLOAD_PURPOSES,
+    example: 'kyc',
+    description: 'Define allowlist de MIME, limite de tamanho e prefixo da chave',
+  })
   @IsString()
-  contentType!: string;
+  @IsIn(UPLOAD_PURPOSES as unknown as string[])
+  purpose!: string;
+}
+
+export class UploadFileResponseDto {
+  @ApiProperty({
+    example: 'kyc/2f1c.../8b0e2c1a-....pdf',
+    description: 'Chave do objeto no bucket',
+  })
+  key!: string;
 
   @ApiProperty({
-    enum: ['avatar', 'event_cover', 'feed', 'kyc', 'generic'],
-    example: 'avatar',
+    example: 'https://storage.example.com/bora-vamo/kyc/2f1c.../8b0e.pdf',
+    description:
+      'URL canonica do objeto. O bucket e privado: serve como referencia para persistir, nao para leitura direta.',
   })
-  @IsIn(['avatar', 'event_cover', 'feed', 'kyc', 'generic'])
-  purpose!: string;
+  url!: string;
 
-  @ApiPropertyOptional({ example: 2_097_152, description: 'Bytes' })
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Max(20_971_520)
-  maxBytes?: number;
-}
+  @ApiProperty({ example: 'comprovante.pdf' })
+  fileName!: string;
 
-export class UploadUrlResponseDto {
-  @ApiProperty({ format: 'uuid' })
-  uploadId!: string;
+  @ApiProperty({ example: 'application/pdf' })
+  contentType!: string;
 
-  @ApiProperty({ example: 'https://s3.example.com/presigned-put' })
-  uploadUrl!: string;
-
-  @ApiProperty({ example: 'https://cdn.example.com/media/xxx.jpg' })
-  publicUrl!: string;
-
-  @ApiProperty({ example: '2026-08-08T12:20:00.000Z' })
-  expiresAt!: string;
-}
-
-export class ConfirmUploadDto {
-  @ApiProperty({ format: 'uuid' })
-  @IsUUID()
-  uploadId!: string;
-}
-
-export class ConfirmUploadResponseDto {
-  @ApiProperty({ format: 'uuid' })
-  mediaId!: string;
-
-  @ApiProperty()
-  publicUrl!: string;
+  @ApiProperty({ example: 202_752 })
+  size!: number;
 }
