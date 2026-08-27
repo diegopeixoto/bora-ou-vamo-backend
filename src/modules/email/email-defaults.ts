@@ -68,27 +68,51 @@ export const DEFAULT_EMAIL_TEMPLATES: DefaultEmailTemplate[] = [
     key: 'forgot-password',
     name: 'Redefinir senha',
     description: 'Link para redefinição de senha.',
-    subject: 'Seu código para criar uma senha nova — {{codigo}}',
-    variables: ['nome', 'codigo', 'link'],
+    subject: 'Crie uma senha nova na sua conta',
+    variables: ['nome', 'link'],
     bodyHtml: [
       emailTitle('CRIAR UMA SENHA NOVA'),
       emailLead(
-        'Recebemos um pedido para trocar a senha da sua conta. Digite o código abaixo no app para criar a nova.',
+        'Oi, <strong style="color:#fff;">{{nome}}</strong>. Recebemos um pedido para trocar a senha da sua conta.',
       ),
-      codeBox({
-        label: 'SEU CÓDIGO',
-        code: '{{codigo}}',
-        hint: 'Vale por 10 minutos',
+      noticeBox({
+        title: 'Este link vale por 10 minutos',
+        text: 'Depois disso é só pedir de novo — leva um instante.',
+        tone: 'warning',
       }),
       primaryButton('TROCAR MINHA SENHA', '{{link}}'),
       altText(
-        'O código só funciona uma vez. Se expirar, é só pedir outro no app.',
+        'Se o botão não funcionar, copie e cole este endereço no navegador:',
       ),
+      `<p style="margin:8px 0 0;font-family:Inter,Arial,Helvetica,sans-serif;font-size:12px;line-height:1.5;color:#707070;word-break:break-all;">{{link}}</p>`,
       noticeBox({
         title: 'Não foi você que pediu?',
         text: 'Ignore este e-mail — sua senha continua a mesma. Se isso se repetir, fale com a gente.',
         tone: 'warning',
       }),
+    ].join('\n'),
+  },
+  {
+    key: 'set-password',
+    name: 'Criar senha após compra',
+    description: 'Enviado ao comprador sem conta: cria login com o e-mail da inscrição.',
+    subject: 'Defina uma senha para acessar seu ingresso',
+    variables: ['nome', 'link'],
+    bodyHtml: [
+      emailTitle('DEFINA SUA SENHA'),
+      emailLead(
+        'Oi, <strong style="color:#fff;">{{nome}}</strong>. Você comprou um ingresso no Bora ou Vamo — defina uma senha pra acessar seus ingressos quando quiser, sem precisar comprar de novo.',
+      ),
+      noticeBox({
+        title: 'Este link vale por 10 minutos',
+        text: 'Depois disso é só pedir de novo — leva um instante.',
+        tone: 'warning',
+      }),
+      primaryButton('CRIAR SENHA', '{{link}}'),
+      altText(
+        'Se o botão não funcionar, copie e cole este endereço no navegador:',
+      ),
+      `<p style="margin:8px 0 0;font-family:Inter,Arial,Helvetica,sans-serif;font-size:12px;line-height:1.5;color:#707070;word-break:break-all;">{{link}}</p>`,
     ].join('\n'),
   },
   {

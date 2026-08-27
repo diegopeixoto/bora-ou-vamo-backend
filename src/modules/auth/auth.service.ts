@@ -1,7 +1,9 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotImplementedException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -25,15 +27,27 @@ import {
   AuthTokensResponse,
   JwtPayload,
 } from './types/auth.types';
+import { EmailService } from '../email/email.service';
+
+const PASSWORD_SETUP_PURPOSE = 'password-setup';
+const PASSWORD_SETUP_TTL = '10m';
+
+type PasswordSetupPayload = {
+  sub: string;
+  email: string;
+  purpose: typeof PASSWORD_SETUP_PURPOSE;
+};
 
 @Injectable()
 export class AuthService {
   private readonly bcryptRounds = 12;
+  private readonly logger = new Logger(AuthService.name);
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    private readonly emailService: EmailService,
   ) {}
 
   async register(dto: RegisterDto): Promise<AuthTokensResponse> {
@@ -41,7 +55,37 @@ export class AuthService {
     const existing = await this.prisma.user.findUnique({ where: { email } });
 
     if (existing) {
-      throw new ConflictException('E-mail já cadastrado');
+      if (existing.deletedAt || existing.passwordHash || existing.role !== Role.ATHLETE) {
+        throw new ConflictException('E-mail já cadastrado');
+      }
+
+      const passwordHash = await bcrypt.hash(dto.password, this.bcryptRounds);
+      const user = await this.prisma.user.update({
+        where: { id: existing.id },
+        data: {
+          passwordHash,
+          emailVerifiedAt: existing.emailVerifiedAt ?? new Date(),
+        },
+        include: {
+          profile: true,
+          prefs: true,
+        },
+      });
+      if (!user.profile) {
+        const username = await this.generateUniqueUsername(dto.name);
+        await this.prisma.profile.create({
+          data: {
+            userId: user.id,
+            name: dto.name.trim(),
+            username,
+          },
+        });
+      }
+      const complete = await this.prisma.user.findUniqueOrThrow({
+        where: { id: user.id },
+        include: { profile: true, prefs: true },
+      });
+      return this.issueTokens(complete);
     }
 
     const passwordHash = await bcrypt.hash(dto.password, this.bcryptRounds);
@@ -354,7 +398,22 @@ export class AuthService {
     );
   }
 
-  async forgotPassword(_dto: ForgotPasswordDto) {
+  async forgotPassword(dto: ForgotPasswordDto) {
+    const email = dto.email.toLowerCase().trim();
+    const user = await this.prisma.user.findFirst({
+      where: { email, deletedAt: null },
+    });
+    if (user) {
+      try {
+        await this.sendPasswordSetupEmail(user.id);
+      } catch (error) {
+        this.logger.warn(
+          `Falha ao enviar e-mail de senha para ${email}: ${
+            error instanceof Error ? error.message : 'erro'
+          }`,
+        );
+      }
+    }
     return {
       success: true,
       message:
@@ -362,10 +421,82 @@ export class AuthService {
     };
   }
 
-  async resetPassword(_dto: ResetPasswordDto) {
-    throw new NotImplementedException(
-      'Auth.resetPassword ainda não implementado',
+  async resetPassword(dto: ResetPasswordDto): Promise<AuthTokensResponse> {
+    let payload: PasswordSetupPayload;
+    try {
+      payload = await this.jwtService.verifyAsync<PasswordSetupPayload>(
+        dto.token,
+        {
+          secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET'),
+        },
+      );
+    } catch {
+      throw new BadRequestException('Link inválido ou expirado');
+    }
+
+    if (payload.purpose !== PASSWORD_SETUP_PURPOSE || !payload.sub) {
+      throw new BadRequestException('Link inválido ou expirado');
+    }
+
+    const user = await this.prisma.user.findFirst({
+      where: { id: payload.sub, deletedAt: null },
+      include: { profile: true, prefs: true },
+    });
+    if (!user) {
+      throw new BadRequestException('Link inválido ou expirado');
+    }
+
+    const passwordHash = await bcrypt.hash(dto.newPassword, this.bcryptRounds);
+    const updated = await this.prisma.user.update({
+      where: { id: user.id },
+      data: {
+        passwordHash,
+        emailVerifiedAt: user.emailVerifiedAt ?? new Date(),
+        failedLoginCount: 0,
+        lockedUntil: null,
+      },
+      include: { profile: true, prefs: true },
+    });
+
+    return this.issueTokens(updated);
+  }
+
+  async sendPasswordSetupEmail(userId: string): Promise<string> {
+    const user = await this.prisma.user.findFirst({
+      where: { id: userId, deletedAt: null },
+      include: { profile: true },
+    });
+    if (!user) {
+      throw new BadRequestException('Usuário não encontrado');
+    }
+
+    const token = await this.jwtService.signAsync(
+      {
+        sub: user.id,
+        email: user.email,
+        purpose: PASSWORD_SETUP_PURPOSE,
+      } satisfies PasswordSetupPayload,
+      {
+        secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET'),
+        expiresIn: PASSWORD_SETUP_TTL,
+      },
     );
+    const link = `${this.webOrigin()}/definir-senha?token=${encodeURIComponent(token)}`;
+    await this.emailService.sendByKey({
+      key: user.passwordHash ? 'forgot-password' : 'set-password',
+      to: user.email,
+      variables: {
+        nome: user.profile?.name ?? 'atleta',
+        link,
+      },
+    });
+    return link;
+  }
+
+  webOrigin() {
+    return this.configService
+      .get<string>('PUBLIC_WEB_URL', 'http://localhost:3001')
+      .replace(/\/$/, '');
   }
 
   private async issueTokens(

@@ -25,6 +25,7 @@ Gerenciáveis em `/admin/emails` (role ADMIN):
 | `welcome` | Boas-vindas |
 | `otp` | Código de verificação |
 | `forgot-password` | Redefinir senha |
+| `set-password` | Criar senha após compra (comprador sem conta) |
 | `kyc-submitted` | KYC enviado |
 | `kyc-approved` | KYC aprovado (envio automático) |
 | `kyc-rejected` | KYC reprovado (envio automático) |

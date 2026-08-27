@@ -44,6 +44,7 @@ const PURCHASE_INCLUDE = {
   registration: {
     include: {
       distance: { select: { label: true, priceCents: true } },
+      user: { select: { passwordHash: true } },
       event: {
         select: {
           title: true,
@@ -722,6 +723,7 @@ export class PublicCheckoutService {
       buyerEmail: buyer.email,
       buyerPhone: buyer.phone,
       thankYouMessage: config.thankYouMessage,
+      needsPasswordSetup: !payment.registration.user?.passwordHash,
       redirectUrl:
         purchaseStatus === 'paid' ? this.safeRedirect(config.backRedirectUrl) : null,
     };

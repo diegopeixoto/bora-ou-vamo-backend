@@ -208,7 +208,7 @@ export class AuthController {
   @HttpCode(200)
   @Throttle({ default: { limit: 10, ttl: 900_000 } })
   @ApiOperation({ summary: 'Nova senha via token/OTP' })
-  @ApiOkResponse({ type: SuccessResponseDto })
+  @ApiOkResponse({ type: AuthTokensResponseDto })
   resetPassword(@Body() dto: ResetPasswordDto) {
     return this.authService.resetPassword(dto);
   }

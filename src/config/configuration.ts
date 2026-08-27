@@ -8,6 +8,7 @@ export default () => ({
   JWT_ACCESS_TTL: process.env.JWT_ACCESS_TTL ?? '15m',
   JWT_REFRESH_TTL: process.env.JWT_REFRESH_TTL ?? '30d',
   CORS_ORIGINS: process.env.CORS_ORIGINS ?? '',
+  PUBLIC_WEB_URL: process.env.PUBLIC_WEB_URL ?? 'http://localhost:3001',
   THROTTLE_TTL: parseInt(process.env.THROTTLE_TTL ?? '60000', 10),
   THROTTLE_LIMIT: parseInt(process.env.THROTTLE_LIMIT ?? '100', 10),
   // Default: ligado fora de produção, desligado em produção — só liga em

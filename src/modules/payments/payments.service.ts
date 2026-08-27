@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -17,6 +18,8 @@ import {
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthenticatedUser } from '../auth/types/auth.types';
+import { AuthService } from '../auth/auth.service';
+import { EmailService } from '../email/email.service';
 import { normalizeCheckoutConfig } from '../organizer/checkout/checkout-config';
 import { assignBibIfNeeded } from '../registrations/bib-assignment';
 import {
@@ -36,9 +39,13 @@ type PaymentRow = Prisma.PaymentGetPayload<{
 
 @Injectable()
 export class PaymentsService {
+  private readonly logger = new Logger(PaymentsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    private readonly emailService: EmailService,
+    private readonly authService: AuthService,
   ) {}
 
   async quote(user: AuthenticatedUser, dto: PaymentQuoteRequestDto) {
@@ -300,7 +307,132 @@ export class PaymentsService {
       }
     });
 
+    if (nextStatus === PaymentStatus.PAID) {
+      await this.notifyPaidPurchase(payment.id);
+    }
+
     return { success: true };
+  }
+
+  private async notifyPaidPurchase(paymentId: string) {
+    const payment = await this.prisma.payment.findUnique({
+      where: { id: paymentId },
+      include: {
+        registration: {
+          include: {
+            user: { include: { profile: true } },
+            event: true,
+            distance: true,
+          },
+        },
+      },
+    });
+    if (!payment) return;
+
+    const registration = payment.registration;
+    const user = registration.user;
+    const event = registration.event;
+    const web = this.authService.webOrigin();
+    const to = user.email;
+    const nome = user.profile?.name ?? 'atleta';
+    let ticketLink = `${web}/ingressos`;
+
+    if (!user.passwordHash) {
+      try {
+        ticketLink = await this.authService.sendPasswordSetupEmail(user.id);
+      } catch (error) {
+        this.logger.warn(
+          `Falha ao enviar e-mail de criar senha para ${to}: ${
+            error instanceof Error ? error.message : 'erro'
+          }`,
+        );
+        ticketLink = `${web}/recuperar-senha`;
+      }
+    }
+
+    const startsAt = event.startsAt;
+    const data = this.formatDateLong(startsAt);
+    const dataCurta = this.formatDayMonth(startsAt);
+    const dataCompra = this.formatDateTime(payment.updatedAt);
+    const valor = this.formatBrl(payment.amountCents);
+    const pagamento = this.methodLabel(payment.method);
+
+    try {
+      await this.emailService.sendByKey({
+        key: 'registration-confirmed',
+        to,
+        variables: {
+          nome,
+          evento: event.title,
+          data,
+          dataCurta,
+          horarioLargada: event.startTime ?? '—',
+          local: [event.place, event.city, event.state].filter(Boolean).join(', '),
+          percurso: registration.distance?.label ?? '—',
+          numeroPeito: registration.bib ?? '—',
+          pedido: `#${payment.id.replace(/-/g, '').slice(0, 6).toUpperCase()}`,
+          valor,
+          pagamento,
+          emailCompra: to,
+          dataCompra,
+          qrCode: registration.qrCode,
+          kitLocal: registration.kitInfo ?? 'Confira a retirada do kit na página do evento',
+          kitEndereco: '',
+          kitHorario: '',
+          kitAviso: 'Leve um documento com foto.',
+          link: ticketLink,
+          linkCarteiraApple: ticketLink,
+          linkCarteiraGoogle: ticketLink,
+          coverUrl: event.coverUrl ?? '',
+        },
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Falha ao enviar inscrição confirmada para ${to}: ${
+          error instanceof Error ? error.message : 'erro'
+        }`,
+      );
+    }
+  }
+
+  private formatBrl(cents: number) {
+    return (cents / 100).toLocaleString('pt-BR', {
+      style: 'currency',
+      currency: 'BRL',
+    });
+  }
+
+  private formatDateLong(date: Date) {
+    return new Intl.DateTimeFormat('pt-BR', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'America/Sao_Paulo',
+    }).format(date);
+  }
+
+  private formatDayMonth(date: Date) {
+    return new Intl.DateTimeFormat('pt-BR', {
+      day: 'numeric',
+      month: 'short',
+      timeZone: 'America/Sao_Paulo',
+    }).format(date);
+  }
+
+  private formatDateTime(date: Date) {
+    return new Intl.DateTimeFormat('pt-BR', {
+      day: 'numeric',
+      month: 'long',
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: 'America/Sao_Paulo',
+    }).format(date);
+  }
+
+  private methodLabel(method: PaymentMethod) {
+    if (method === PaymentMethod.PIX) return 'Pix';
+    if (method === PaymentMethod.BOLETO) return 'Boleto';
+    return 'Cartão';
   }
 
   private verifyWebhookAuthenticity(

@@ -8,6 +8,7 @@ type EnvVars = {
   JWT_ACCESS_TTL?: string;
   JWT_REFRESH_TTL?: string;
   CORS_ORIGINS?: string;
+  PUBLIC_WEB_URL?: string;
   THROTTLE_TTL?: string;
   THROTTLE_LIMIT?: string;
   SWAGGER_ENABLED?: string;
@@ -80,6 +81,7 @@ export function validateEnv(config: Record<string, unknown>): EnvVars {
     JWT_ACCESS_TTL: env.JWT_ACCESS_TTL ?? '15m',
     JWT_REFRESH_TTL: env.JWT_REFRESH_TTL ?? '30d',
     CORS_ORIGINS: env.CORS_ORIGINS ?? '',
+    PUBLIC_WEB_URL: env.PUBLIC_WEB_URL ?? 'http://localhost:3001',
     THROTTLE_TTL: env.THROTTLE_TTL ?? '60000',
     THROTTLE_LIMIT: env.THROTTLE_LIMIT ?? '100',
     SWAGGER_ENABLED:
