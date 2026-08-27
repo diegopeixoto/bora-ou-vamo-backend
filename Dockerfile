@@ -2,9 +2,10 @@
 
 FROM node:22-slim AS base
 WORKDIR /app
-# openssl é dependência dos engines do Prisma
+# openssl é dependência dos engines do Prisma; curl é usado pelo healthcheck
+# que o Coolify injeta, e a imagem slim não traz curl nem wget
 RUN apt-get update -y \
-  && apt-get install -y --no-install-recommends openssl \
+  && apt-get install -y --no-install-recommends openssl curl \
   && rm -rf /var/lib/apt/lists/*
 
 # ---------------------------------------------------------------------------
