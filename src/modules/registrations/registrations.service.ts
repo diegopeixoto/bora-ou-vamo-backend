@@ -19,15 +19,18 @@ import {
   RegistrationsQueryDto,
 } from './dto/registrations.dto';
 
+const registrationInclude = {
+  distance: true,
+  event: {
+    include: {
+      distances: { orderBy: { createdAt: 'asc' as const } },
+      organization: { select: { name: true } },
+    },
+  },
+};
+
 type RegistrationWithRelations = Prisma.RegistrationGetPayload<{
-  include: {
-    distance: true;
-    event: {
-      include: {
-        distances: true;
-      };
-    };
-  };
+  include: typeof registrationInclude;
 }>;
 
 @Injectable()
@@ -69,12 +72,7 @@ export class RegistrationsService {
       this.prisma.registration.count({ where }),
       this.prisma.registration.findMany({
         where,
-        include: {
-          distance: true,
-          event: {
-            include: { distances: { orderBy: { createdAt: 'asc' } } },
-          },
-        },
+        include: registrationInclude,
         orderBy: { createdAt: 'desc' },
         skip: (page - 1) * limit,
         take: limit,
@@ -101,12 +99,7 @@ export class RegistrationsService {
           notIn: [RegistrationStatus.CANCELLED],
         },
       },
-      include: {
-        distance: true,
-        event: {
-          include: { distances: { orderBy: { createdAt: 'asc' } } },
-        },
-      },
+      include: registrationInclude,
       orderBy: { createdAt: 'desc' },
     });
 
@@ -191,12 +184,7 @@ export class RegistrationsService {
         waiverAcceptedAt: dto.waiverAccepted ? new Date() : null,
         kitInfo: `A retirada do kit do ${event.title} acontece nos dias anteriores à prova, das 10h às 20h.`,
       },
-      include: {
-        distance: true,
-        event: {
-          include: { distances: { orderBy: { createdAt: 'asc' } } },
-        },
-      },
+      include: registrationInclude,
     });
 
     return this.toDto(created);
@@ -226,12 +214,7 @@ export class RegistrationsService {
         status: RegistrationStatus.CANCELLED,
         cancelledAt: new Date(),
       },
-      include: {
-        distance: true,
-        event: {
-          include: { distances: { orderBy: { createdAt: 'asc' } } },
-        },
-      },
+      include: registrationInclude,
     });
 
     return this.toDto(updated);
@@ -240,12 +223,7 @@ export class RegistrationsService {
   private async getOwned(userId: string, id: string) {
     const row = await this.prisma.registration.findFirst({
       where: { id, userId },
-      include: {
-        distance: true,
-        event: {
-          include: { distances: { orderBy: { createdAt: 'asc' } } },
-        },
-      },
+      include: registrationInclude,
     });
 
     if (!row) {
@@ -320,6 +298,7 @@ export class RegistrationsService {
         coverUrl: row.event.coverUrl,
         priceFromCents: row.event.priceFromCents,
         distanceLabels: row.event.distances.map((d) => d.label),
+        organizationName: row.event.organization.name,
       },
     };
   }

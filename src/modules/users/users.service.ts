@@ -57,6 +57,14 @@ export class UsersService {
       },
     });
 
+    if (dto.phone !== undefined) {
+      const digits = dto.phone?.replace(/\D/g, '') ?? '';
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: { phone: digits.length > 0 ? digits : null },
+      });
+    }
+
     return this.buildProfile(user.id);
   }
 

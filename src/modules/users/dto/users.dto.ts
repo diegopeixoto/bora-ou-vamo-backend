@@ -82,6 +82,12 @@ export class UpdateUserProfileDto {
   @IsString()
   city?: string;
 
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  phone?: string | null;
+
   @ApiPropertyOptional({ example: '1995-04-12' })
   @IsOptional()
   @IsDateString()
