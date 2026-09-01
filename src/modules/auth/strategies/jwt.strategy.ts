@@ -16,8 +16,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(configService: ConfigService) {
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
-        accessTokenFromCookie,
         ExtractJwt.fromAuthHeaderAsBearerToken(),
+        accessTokenFromCookie,
       ]),
       ignoreExpiration: false,
       secretOrKey: configService.getOrThrow<string>('JWT_ACCESS_SECRET'),
