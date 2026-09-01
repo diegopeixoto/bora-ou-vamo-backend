@@ -127,9 +127,75 @@ export class AuthService {
     const email = dto.email.toLowerCase().trim();
     const cnpj = this.normalizeCnpj(dto.cnpj);
 
-    const existingUser = await this.prisma.user.findUnique({ where: { email } });
+    const existingUser = await this.prisma.user.findUnique({
+      where: { email },
+      include: {
+        prefs: true,
+        organizationMemberships: true,
+      },
+    });
     if (existingUser) {
-      throw new ConflictException('E-mail já cadastrado');
+      if (
+        existingUser.deletedAt ||
+        existingUser.role !== Role.ATHLETE ||
+        existingUser.organizationMemberships.length > 0
+      ) {
+        throw new ConflictException('E-mail já cadastrado');
+      }
+
+      if (existingUser.passwordHash) {
+        const samePassword = await bcrypt.compare(
+          dto.password,
+          existingUser.passwordHash,
+        );
+        if (!samePassword) {
+          throw new ConflictException(
+            'E-mail já cadastrado como atleta. Use a senha da sua conta para criar a organização.',
+          );
+        }
+      }
+
+      const existingOrg = await this.prisma.organization.findUnique({
+        where: { cnpj },
+      });
+      if (existingOrg) {
+        throw new ConflictException('CNPJ já cadastrado');
+      }
+
+      const passwordHash =
+        existingUser.passwordHash ??
+        (await bcrypt.hash(dto.password, this.bcryptRounds));
+
+      const user = await this.prisma.user.update({
+        where: { id: existingUser.id },
+        data: {
+          passwordHash,
+          role: Role.ORGANIZER,
+          phone: dto.phone?.trim() || existingUser.phone,
+          ...(existingUser.prefs
+            ? { prefs: { update: { onboardingDone: true } } }
+            : { prefs: { create: { onboardingDone: true } } }),
+          organizationMemberships: {
+            create: {
+              role: 'OWNER',
+              organization: {
+                create: {
+                  name: dto.organizationName.trim(),
+                  cnpj,
+                  email,
+                  phone: dto.phone?.trim() || null,
+                },
+              },
+            },
+          },
+        },
+        include: {
+          profile: true,
+          prefs: true,
+        },
+      });
+
+      return this.issueTokens(user);
     }
 
     const existingOrg = await this.prisma.organization.findUnique({
