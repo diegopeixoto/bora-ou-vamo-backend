@@ -208,6 +208,34 @@ export class MediaService {
     };
   }
 
+  private static readonly PUBLIC_READ_PURPOSES: UploadPurpose[] = [
+    'avatar',
+    'event_cover',
+    'feed',
+  ];
+
+  async getPublicObject(
+    purpose: string,
+    ownerId: string,
+    filename: string,
+  ): Promise<{
+    body: NodeJS.ReadableStream;
+    contentType: string;
+    contentLength?: number;
+  } | null> {
+    if (
+      !isUploadPurpose(purpose) ||
+      !MediaService.PUBLIC_READ_PURPOSES.includes(purpose)
+    ) {
+      return null;
+    }
+    if (!/^[0-9a-fA-F-]{36}$/.test(ownerId)) return null;
+    if (!/^[0-9a-fA-F-]{36}\.(jpg|jpeg|png|webp)$/i.test(filename)) {
+      return null;
+    }
+    return this.getObject(`${this.publicBaseUrl}/${purpose}/${ownerId}/${filename}`);
+  }
+
   /**
    * Le o objeto para streaming autenticado. Usado pela revisao de KYC: o
    * bucket e privado e o MinIO nao tem rota publica, entao quem controla o
