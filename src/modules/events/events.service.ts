@@ -181,7 +181,7 @@ export class EventsService {
       where: {
         OR: [{ id }, { slug: id }],
         deletedAt: null,
-        status: EventStatus.PUBLISHED,
+        status: { in: [EventStatus.PUBLISHED, EventStatus.CANCELLED] },
         visibility: { in: [EventVisibility.PUBLIC, EventVisibility.LINK] },
       },
       include: {
@@ -318,7 +318,9 @@ export class EventsService {
     const remainingSpots =
       totalVacancies == null ? null : Math.max(totalVacancies - confirmedCount, 0);
     const checkoutToken =
-      event.checkout?.active && event.checkout.published
+      event.status !== EventStatus.CANCELLED &&
+      event.checkout?.active &&
+      event.checkout.published
         ? event.checkout.publicToken
         : null;
 

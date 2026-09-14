@@ -590,6 +590,8 @@ export class OrganizerService {
       },
     });
 
+    await this.notifyEventCancelled(event.id);
+
     return this.toOrganizerEventDto(event);
   }
 
@@ -1498,6 +1500,86 @@ export class OrganizerService {
   private clampCardInstallments(value?: number) {
     if (value == null || !Number.isFinite(value)) return 3;
     return Math.min(12, Math.max(1, Math.round(value)));
+  }
+
+  private async notifyEventCancelled(eventId: string) {
+    const event = await this.prisma.event.findUnique({
+      where: { id: eventId },
+      include: { organization: { select: { name: true } } },
+    });
+    if (!event) return;
+
+    const registrations = await this.prisma.registration.findMany({
+      where: {
+        eventId,
+        status: {
+          in: [RegistrationStatus.CONFIRMED, RegistrationStatus.COMPLETED],
+        },
+      },
+      include: {
+        user: { include: { profile: { select: { name: true } } } },
+      },
+    });
+
+    if (registrations.length === 0) return;
+
+    const webUrl = process.env.PUBLIC_WEB_URL ?? 'http://localhost:3001';
+    const dateLong = new Intl.DateTimeFormat('pt-BR', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'America/Sao_Paulo',
+    }).format(event.startsAt);
+    const dateShort = new Intl.DateTimeFormat('pt-BR', {
+      day: 'numeric',
+      month: 'short',
+      timeZone: 'America/Sao_Paulo',
+    }).format(event.startsAt);
+    const cancelledAt = new Intl.DateTimeFormat('pt-BR', {
+      day: 'numeric',
+      month: 'long',
+      timeZone: 'America/Sao_Paulo',
+    }).format(new Date());
+    const local = [event.place, event.city, event.state].filter(Boolean).join(', ');
+
+    for (const registration of registrations) {
+      const to = registration.user.email;
+      const valorReembolso = (registration.pricePaidCents / 100).toLocaleString('pt-BR', {
+        style: 'currency',
+        currency: 'BRL',
+      });
+      try {
+        await this.emailService.sendByKey({
+          key: 'event-cancelled',
+          to,
+          variables: {
+            nome: registration.user.profile?.name ?? 'atleta',
+            evento: event.title,
+            data: dateLong,
+            dataCurta: dateShort,
+            dataCancelamento: cancelledAt,
+            local,
+            mensagemOrganizacao:
+              'O organizador cancelou esta prova. O reembolso integral (com a taxa) é automático.',
+            organizacao: event.organization.name,
+            valorReembolso,
+            hintReembolso:
+              'valor integral — quando o organizador cancela, a taxa também volta',
+            obsReembolso:
+              'Volta pelo mesmo meio de pagamento em até 5 dias úteis. Você não precisa fazer nada — a gente avisa quando cair.',
+            link: `${webUrl}/cancelamento`,
+            linkEventos: `${webUrl}/eventos`,
+            coverUrl: event.coverUrl ?? '',
+          },
+        });
+      } catch (error) {
+        this.logger.warn(
+          `Falha ao enviar evento cancelado para ${to}: ${
+            error instanceof Error ? error.message : 'erro'
+          }`,
+        );
+      }
+    }
   }
 
   private toOrganizerEventDto(event: {
