@@ -442,6 +442,130 @@ export class PlatformAdminOpsService {
     };
   }
 
+  async getEvent(id: string) {
+    const event = await this.prisma.event.findFirst({
+      where: { id, deletedAt: null },
+      include: {
+        organization: {
+          select: { id: true, name: true, email: true, cnpj: true },
+        },
+        distances: { orderBy: { createdAt: 'asc' } },
+        lots: { orderBy: { number: 'asc' } },
+        route: true,
+        payout: true,
+        checkout: {
+          select: {
+            publicToken: true,
+            active: true,
+            publishedVersionId: true,
+          },
+        },
+        _count: { select: { registrations: true } },
+      },
+    });
+
+    if (!event) {
+      throw new NotFoundException('Evento não encontrado');
+    }
+
+    const gmvByEvent = await this.gmvByEventIds([event.id]);
+    const feeByEvent = await this.feeByEventIds([event.id]);
+    const waypointCount = (value: Prisma.JsonValue | null) =>
+      Array.isArray(value) ? value.length : 0;
+
+    return {
+      id: event.id,
+      slug: event.slug,
+      title: event.title,
+      description: event.description,
+      modality: event.modality,
+      status: event.status,
+      visibility: event.visibility,
+      startsAt: event.startsAt.toISOString(),
+      startTime: event.startTime,
+      city: event.city,
+      state: event.state,
+      place: event.place,
+      addressStart: event.addressStart,
+      addressEnd: event.addressEnd,
+      latitude: event.latitude,
+      longitude: event.longitude,
+      coverUrl: event.coverUrl,
+      priceFromCents: event.priceFromCents,
+      registrationOpensAt: event.registrationOpensAt?.toISOString() ?? null,
+      registrationClosesAt: event.registrationClosesAt?.toISOString() ?? null,
+      passFeeToAthlete: event.passFeeToAthlete,
+      allowCoupons: event.allowCoupons,
+      allowTransfer: event.allowTransfer,
+      acceptPix: event.acceptPix,
+      acceptCard: event.acceptCard,
+      acceptBoleto: event.acceptBoleto,
+      maxCardInstallments: event.maxCardInstallments,
+      rejectionReason: event.rejectionReason,
+      bibEnabled: event.bibEnabled,
+      bibMode: event.bibMode,
+      bibStartNumber: event.bibStartNumber,
+      bibNextNumber: event.bibNextNumber,
+      organizationId: event.organization.id,
+      organizationName: event.organization.name,
+      organizationEmail: event.organization.email,
+      organizationDocument: event.organization.cnpj,
+      registrationCount: event._count.registrations,
+      gmvCents: gmvByEvent.get(event.id) ?? 0,
+      feeCents: feeByEvent.get(event.id) ?? 0,
+      distances: event.distances.map((distance) => ({
+        id: distance.id,
+        label: distance.label,
+        distanceKm: distance.distanceKm,
+        priceCents: distance.priceCents,
+        totalVacancies: distance.totalVacancies,
+        waypointCount: waypointCount(distance.waypoints),
+        hasCoordinates: waypointCount(distance.coordinates) > 0,
+      })),
+      lots: event.lots.map((lot) => ({
+        id: lot.id,
+        number: lot.number,
+        name: lot.name,
+        priceCents: lot.priceCents,
+        startsAt: lot.startsAt?.toISOString() ?? null,
+        endsAt: lot.endsAt?.toISOString() ?? null,
+        totalVacancies: lot.totalVacancies,
+        soldCount: lot.soldCount,
+        status: lot.status,
+      })),
+      route: event.route
+        ? {
+            distanceLabel: event.route.distanceLabel,
+            elevationGain: event.route.elevationGain,
+            eta: event.route.eta,
+            startLabel: event.route.startLabel,
+            endLabel: event.route.endLabel,
+            gpxUrl: event.route.gpxUrl,
+          }
+        : null,
+      payout: event.payout
+        ? {
+            status: event.payout.status,
+            grossCents: event.payout.grossCents,
+            feesCents: event.payout.feesCents,
+            netCents: event.payout.netCents,
+            scheduledFor: event.payout.scheduledFor?.toISOString() ?? null,
+            paidAt: event.payout.paidAt?.toISOString() ?? null,
+            blockedReason: event.payout.blockedReason,
+          }
+        : null,
+      checkout: event.checkout
+        ? {
+            publicToken: event.checkout.publicToken,
+            active: event.checkout.active,
+            publishedVersionId: event.checkout.publishedVersionId,
+          }
+        : null,
+      createdAt: event.createdAt.toISOString(),
+      updatedAt: event.updatedAt.toISOString(),
+    };
+  }
+
   async approveEvent(
     eventId: string,
     actor?: AuthenticatedUser,

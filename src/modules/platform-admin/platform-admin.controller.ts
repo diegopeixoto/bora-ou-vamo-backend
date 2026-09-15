@@ -232,6 +232,13 @@ export class PlatformAdminController {
     return this.platformAdminOps.listEvents(query);
   }
 
+  @Get('eventos/:id')
+  @ApiOperation({ summary: 'Detalhe do evento da plataforma' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  getEvent(@Param('id') id: string) {
+    return this.platformAdminOps.getEvent(id);
+  }
+
   @Post('eventos/:id/approve')
   @ApiOperation({ summary: 'Aprovar evento pendente (torna público)' })
   @ApiParam({ name: 'id', format: 'uuid' })
