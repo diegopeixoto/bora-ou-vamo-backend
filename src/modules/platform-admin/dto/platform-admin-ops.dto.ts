@@ -43,6 +43,18 @@ export class ListOrganizersQueryDto extends PaginationQueryDto {
   q?: string;
 }
 
+export class ListEventsQueryDto extends PaginationQueryDto {
+  @ApiPropertyOptional({ example: 'PUBLISHED' })
+  @IsOptional()
+  @IsString()
+  status?: string;
+
+  @ApiPropertyOptional({ example: 'night run' })
+  @IsOptional()
+  @IsString()
+  q?: string;
+}
+
 export class FinanceQueryDto extends PaginationQueryDto {
   @ApiProperty({ enum: FinanceGroupBy })
   @IsEnum(FinanceGroupBy)

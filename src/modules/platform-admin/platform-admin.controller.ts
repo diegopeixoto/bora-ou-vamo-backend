@@ -38,6 +38,7 @@ import {
 import {
   ApproveKycWithFeeDto,
   FinanceQueryDto,
+  ListEventsQueryDto,
   ListOrganizersQueryDto,
   RejectEventDto,
   SearchQueryDto,
@@ -227,7 +228,7 @@ export class PlatformAdminController {
 
   @Get('eventos')
   @ApiOperation({ summary: 'Listar eventos da plataforma' })
-  listEvents(@Query() query: PaginationQueryDto & { status?: string; q?: string }) {
+  listEvents(@Query() query: ListEventsQueryDto) {
     return this.platformAdminOps.listEvents(query);
   }
 

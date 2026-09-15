@@ -390,8 +390,8 @@ export class PlatformAdminOpsService {
   }
 
   async listEvents(query: OpsListQuery) {
-    const page = query.page ?? 1;
-    const limit = query.limit ?? 20;
+    const page = Number(query.page) || 1;
+    const limit = Number(query.limit) || 20;
     const where: Prisma.EventWhereInput = { deletedAt: null };
 
     if (query.status) {
