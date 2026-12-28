@@ -44,8 +44,11 @@ e `chargeBuyer` (`false` = a plataforma absorve o custo).
   porque a taxa do cartão muda com as parcelas.
 - A migração grava a tabela do Pagar.me com os valores do extrato da conta de
   28/12/2026: Pix 0,89%; boleto R$ 2,99; cartão 3,7% à vista, 4,1% de 2 a 6x,
-  4,4% de 7 a 9x, mais R$ 0,70 por transação (processamento e antifraude). O
-  extrato não traz 10x a 12x: repetem 9x até serem informados.
+  4,4% de 7 a 9x. Sobre isso entra o custo fixo: R$ 0,35 de processamento em
+  todos os meios (o extrato diz "por transação aprovada", sem limitar ao
+  cartão; se a fatura mostrar que Pix e boleto não pagam, zere no admin) e
+  R$ 0,35 de antifraude só no crédito. O extrato não traz 10x a 12x: repetem
+  9x até serem informados.
 
 ## Estorno
 

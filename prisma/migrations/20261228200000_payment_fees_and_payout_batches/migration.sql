@@ -20,11 +20,13 @@ CREATE UNIQUE INDEX "PaymentFeeRule_provider_method_installmentsFrom_key" ON "Pa
 
 -- Cada provedor tem a sua tabela; aqui entra a do Pagar.me.
 -- Valores do extrato "Taxas e prazos" do Pagar.me de 28/12/2026 (conta e-Commerce).
--- Cartão: percentual da faixa + R$ 0,35 de processamento + R$ 0,35 de antifraude.
+-- Processamento de R$ 0,35 "por transação aprovada" entra em todos os meios (o
+-- extrato não o limita ao cartão); antifraude de R$ 0,35 só no crédito.
+-- Cartão: percentual da faixa + R$ 0,70. Pix: 0,89% + R$ 0,35. Boleto: R$ 2,99 + R$ 0,35.
 -- 10x a 12x não constam no extrato: repetem a taxa de 9x até serem informados.
 INSERT INTO "PaymentFeeRule" ("id", "method", "installmentsFrom", "installmentsTo", "percent", "fixedCents", "payoutDelayDays", "updatedAt") VALUES
-    ('fee_pix', 'PIX', 1, 1, 0.89, 0, 2, CURRENT_TIMESTAMP),
-    ('fee_boleto', 'BOLETO', 1, 1, 0, 299, 2, CURRENT_TIMESTAMP),
+    ('fee_pix', 'PIX', 1, 1, 0.89, 35, 2, CURRENT_TIMESTAMP),
+    ('fee_boleto', 'BOLETO', 1, 1, 0, 334, 2, CURRENT_TIMESTAMP),
     ('fee_card_1', 'CARD', 1, 1, 3.70, 70, 2, CURRENT_TIMESTAMP),
     ('fee_card_2_6', 'CARD', 2, 6, 4.10, 70, 2, CURRENT_TIMESTAMP),
     ('fee_card_7_9', 'CARD', 7, 9, 4.40, 70, 2, CURRENT_TIMESTAMP),
