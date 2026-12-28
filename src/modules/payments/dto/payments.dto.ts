@@ -170,6 +170,22 @@ export class CheckoutRequestDto {
   @MaxLength(200)
   cardToken?: string;
 
+  @ApiPropertyOptional({
+    example: 'visa',
+    description:
+      'Bandeira do cartão no gateway (obrigatória quando o cartão é cobrado pelo Mercado Pago)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  cardPaymentMethodId?: string;
+
+  @ApiPropertyOptional({ description: 'Emissor do cartão no gateway' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  cardIssuerId?: string;
+
   @ApiPropertyOptional({ example: 1, description: 'Parcelas (method=CARD)' })
   @IsOptional()
   @Type(() => Number)

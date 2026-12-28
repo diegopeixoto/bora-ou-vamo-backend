@@ -25,8 +25,8 @@ import {
 import { PayoutsService } from '../../payouts/payouts.service';
 import { SystemLogsService } from '../../system-logs/system-logs.service';
 import {
-  PAYMENT_GATEWAY,
-  PaymentGateway,
+  PAYMENT_GATEWAYS,
+  PaymentGatewayRegistry,
   PaymentRefundEventHandler,
 } from '../gateway/payment-gateway';
 
@@ -75,7 +75,8 @@ export class RefundsService implements PaymentRefundEventHandler {
 
   constructor(
     private readonly prisma: PrismaService,
-    @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
+    @Inject(PAYMENT_GATEWAYS)
+    private readonly gateways: PaymentGatewayRegistry,
     private readonly payoutsService: PayoutsService,
     private readonly emailService: EmailService,
     private readonly systemLogs: SystemLogsService,
@@ -345,23 +346,26 @@ export class RefundsService implements PaymentRefundEventHandler {
       return;
     }
     // Nunca marcar como devolvido um dinheiro que outro gateway recebeu: o
-    // estorno só sai pelo provider que fez a cobrança.
-    if (
-      payment.gatewayProvider &&
-      payment.gatewayProvider !== this.gateway.provider
-    ) {
+    // estorno só sai pelo provider que fez a cobrança, mesmo que o meio de
+    // pagamento hoje seja cobrado por outro. Pagamento antigo, sem provider
+    // gravado, usa o gateway padrão.
+    const gateway = payment.gatewayProvider
+      ? this.gateways.byProvider(payment.gatewayProvider)
+      : this.gateways.forMethod('pix');
+    if (!gateway) {
       await this.registerFailure(
         refund.id,
         attempt,
-        `Pagamento feito pelo gateway "${payment.gatewayProvider}", mas o ativo é "${this.gateway.provider}"`,
+        `Pagamento feito pelo gateway "${payment.gatewayProvider}", que não está configurado neste ambiente`,
         true,
       );
       return;
     }
 
     try {
-      const result = await this.gateway.refundCharge({
+      const result = await gateway.refundCharge({
         gatewayChargeId: chargeId,
+        gatewayPaymentId: payment.gatewayPaymentId,
         // Estorno total vai sem valor: o gateway devolve o que foi capturado.
         amountCents:
           refund.amountCents < payment.amountCents
