@@ -179,6 +179,16 @@ export class PublicCheckoutDto {
   config!: Record<string, unknown>;
 
   @ApiProperty({
+    description:
+      'Gateway em uso e chave pública para tokenizar o cartão no navegador',
+  })
+  payment!: {
+    provider: string;
+    cardPublicKey: string | null;
+    boletoAvailable: boolean;
+  };
+
+  @ApiProperty({
     type: 'array',
     items: {
       type: 'object',

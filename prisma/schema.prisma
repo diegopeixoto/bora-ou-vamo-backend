@@ -478,8 +478,12 @@ model Payment {
   discountCents    Int           @default(0)
   gatewayProvider  String?
   gatewayPaymentId String?
+  gatewayChargeId  String?
   idempotencyKey   String        @unique
   pixPayload       String?
+  pixExpiresAt     DateTime?
+  installments     Int?
+  failureReason    String?
   boletoUrl        String?
   boletoBarcode    String?
   couponId         String?
@@ -491,6 +495,7 @@ model Payment {
   refunds      PaymentRefund[]
 
   @@index([status])
+  @@index([gatewayPaymentId])
 }
 
 /// Estorno de um pagamento. Uma linha por pedido de estorno; a chamada ao
