@@ -26,6 +26,11 @@ import {
   toPublicCheckoutConfig,
 } from '../organizer/checkout/checkout-config';
 import { PaymentsService } from '../payments/payments.service';
+import { loadEventAvailability } from '../reservations/availability';
+import {
+  ReservationService,
+  VacancyUnavailableError,
+} from '../reservations/reservation.service';
 import {
   PublicCheckoutPurchaseRequestDto,
   PublicCheckoutQuoteRequestDto,
@@ -44,6 +49,7 @@ const PURCHASE_INCLUDE = {
   registration: {
     include: {
       distance: { select: { label: true, priceCents: true } },
+      lot: { select: { priceCents: true } },
       user: { select: { passwordHash: true } },
       event: {
         select: {
@@ -85,6 +91,7 @@ export class PublicCheckoutService {
     private readonly prisma: PrismaService,
     private readonly payments: PaymentsService,
     private readonly config: ConfigService,
+    private readonly reservations: ReservationService,
   ) {}
 
   async getByToken(token: string) {
@@ -96,6 +103,8 @@ export class PublicCheckoutService {
       });
     }
 
+    const activeLot = ctx.event.lots.find((lot) => lot.status === LotStatus.ACTIVE);
+
     return {
       preview: ctx.preview,
       config: toPublicCheckoutConfig(ctx.config),
@@ -103,7 +112,9 @@ export class PublicCheckoutService {
       distances: ctx.event.distances.map((distance) => ({
         id: distance.id,
         label: distance.label,
-        priceCents: distance.priceCents,
+        // Com lote aberto, o valor da inscrição é o do lote.
+        priceCents: activeLot?.priceCents ?? distance.priceCents,
+        remainingSpots: ctx.availability.byDistance.get(distance.id) ?? null,
       })),
     };
   }
@@ -144,7 +155,7 @@ export class PublicCheckoutService {
       throw new BadRequestException('Header Idempotency-Key é obrigatório');
     }
 
-    const ctx = await this.requireAvailableCheckout(token);
+    const ctx = await this.requireAvailableCheckout(token, { allowSoldOut: true });
     const buyer = this.validateBuyer(dto, ctx.config);
     this.assertDistance(ctx.event, dto.distanceId);
     this.assertMethodAccepted(ctx.event, dto.method);
@@ -176,7 +187,6 @@ export class PublicCheckoutService {
     }
 
     const user = await this.findOrCreateGuestBuyer(buyer);
-    await this.assertPurchaseLimits(ctx, user.id, buyer.cpf, dto.distanceId);
 
     const extras = ctx.config.extras
       .filter((extra) => extra.enabled && extraIds.includes(extra.id))
@@ -186,12 +196,10 @@ export class PublicCheckoutService {
         priceCents: extra.priceCents,
       }));
 
-    const currentLot =
-      ctx.event.lots.find((lot) => lot.status === LotStatus.ACTIVE) ?? null;
-
     const registration = await this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "Event" WHERE id = ${ctx.event.id} FOR UPDATE`;
-      await this.assertVacanciesInTx(tx, ctx);
+      // Com o evento travado, duplicidade, limite do percurso e lote são
+      // decididos sem concorrência com outras compras do mesmo evento.
+      await this.reservations.lockEvent(tx, ctx.event.id);
 
       const candidates = await tx.registration.findMany({
         where: {
@@ -225,13 +233,27 @@ export class PublicCheckoutService {
         });
       }
 
-      return tx.registration.create({
+      let lotId: string | null;
+      try {
+        ({ lotId } = await this.reservations.claimVacancy(tx, {
+          eventId: ctx.event.id,
+          distanceId: dto.distanceId,
+        }));
+      } catch (error) {
+        if (error instanceof VacancyUnavailableError) {
+          this.fail('PRODUCT_UNAVAILABLE', error.message, HttpStatus.NOT_FOUND);
+        }
+        throw error;
+      }
+
+      const created = await tx.registration.create({
         data: {
           userId: user.id,
           eventId: ctx.event.id,
           distanceId: dto.distanceId,
-          lotId: currentLot?.id,
+          lotId,
           status: RegistrationStatus.PENDING_PAYMENT,
+          expiresAt: this.reservations.holdExpiresAt(dto.method),
           qrCode: `BV-${randomBytes(4).toString('hex').toUpperCase()}`,
           pricePaidCents: 0,
           emergencyName: dto.emergencyName?.trim() || null,
@@ -252,6 +274,8 @@ export class PublicCheckoutService {
           kitInfo: `A retirada do kit do ${ctx.event.title} acontece nos dias anteriores à prova, das 10h às 20h.`,
         },
       });
+      await this.reservations.syncLots(tx, ctx.event.id);
+      return created;
     });
 
     const guestUser: AuthenticatedUser = {
@@ -344,7 +368,10 @@ export class PublicCheckoutService {
     });
   }
 
-  private async requireAvailableCheckout(token: string) {
+  private async requireAvailableCheckout(
+    token: string,
+    options: { allowSoldOut?: boolean } = {},
+  ) {
     const normalized = token?.trim() ?? '';
     if (!normalized) {
       this.fail('CHECKOUT_INVALID', 'Checkout inválido', HttpStatus.BAD_REQUEST);
@@ -386,6 +413,10 @@ export class PublicCheckoutService {
     if (event.distances.length === 0) {
       this.fail('PRODUCT_UNAVAILABLE', 'Produto indisponível', HttpStatus.NOT_FOUND);
     }
+    if (event.lots.length > 0 && !activeLot && !options.allowSoldOut) {
+      // Evento com lotes só vende enquanto houver um lote aberto.
+      this.fail('PRODUCT_UNAVAILABLE', 'Produto indisponível', HttpStatus.NOT_FOUND);
+    }
     if (!event.acceptPix && !event.acceptCard && !event.acceptBoleto) {
       this.fail(
         'PRODUCT_UNAVAILABLE',
@@ -395,12 +426,15 @@ export class PublicCheckoutService {
     }
 
     const config = normalizeCheckoutConfig(checkout.published);
-    const preview = await this.toPreview(event);
-    if (preview.remainingSpots === 0) {
+    const availability = await loadEventAvailability(this.prisma, event);
+    const preview = await this.toPreview(event, availability.remainingSpots);
+    // Na compra quem decide é a transação travada: quem já segura uma vaga
+    // pendente precisa conseguir retomar o pagamento com o evento esgotado.
+    if (preview.remainingSpots === 0 && !options.allowSoldOut) {
       this.fail('PRODUCT_UNAVAILABLE', 'Produto indisponível', HttpStatus.NOT_FOUND);
     }
 
-    return { event, checkout, config, preview };
+    return { event, checkout, config, preview, availability };
   }
 
   private fail(
@@ -532,58 +566,6 @@ export class PublicCheckoutService {
     });
   }
 
-  private async assertPurchaseLimits(
-    ctx: {
-      event: EventForPublicCheckout;
-    },
-    userId: string,
-    cpf: string,
-    distanceId: string,
-  ) {
-    const distance = ctx.event.distances.find((item) => item.id === distanceId);
-    if (!distance) return;
-
-    if (distance.totalVacancies != null) {
-      const taken = await this.prisma.registration.count({
-        where: {
-          distanceId,
-          status: {
-            in: [RegistrationStatus.PENDING_PAYMENT, RegistrationStatus.CONFIRMED],
-          },
-        },
-      });
-      if (taken >= distance.totalVacancies) {
-        this.fail('PRODUCT_UNAVAILABLE', 'Produto indisponível', HttpStatus.NOT_FOUND);
-      }
-    }
-
-    void userId;
-    void cpf;
-  }
-
-  private async assertVacanciesInTx(
-    tx: Prisma.TransactionClient,
-    ctx: { event: EventForPublicCheckout },
-  ) {
-    const totalVacancies = ctx.event.distances.reduce<number | null>((acc, distance) => {
-      if (distance.totalVacancies == null) return acc;
-      return (acc ?? 0) + distance.totalVacancies;
-    }, null);
-    if (totalVacancies == null) return;
-
-    const taken = await tx.registration.count({
-      where: {
-        eventId: ctx.event.id,
-        status: {
-          in: [RegistrationStatus.PENDING_PAYMENT, RegistrationStatus.CONFIRMED],
-        },
-      },
-    });
-    if (taken >= totalVacancies) {
-      this.fail('PRODUCT_UNAVAILABLE', 'Produto indisponível', HttpStatus.NOT_FOUND);
-    }
-  }
-
   private async listConfirmedAthletes(eventId: string) {
     const rows = await this.prisma.registration.findMany({
       where: {
@@ -614,7 +596,10 @@ export class PublicCheckoutService {
     return athletes;
   }
 
-  private async toPreview(event: EventForPublicCheckout) {
+  private async toPreview(
+    event: EventForPublicCheckout,
+    remainingSpots: number | null,
+  ) {
     const [confirmedCount, confirmedAthletes] = await Promise.all([
       this.prisma.registration.count({
         where: {
@@ -625,11 +610,6 @@ export class PublicCheckoutService {
       this.listConfirmedAthletes(event.id),
     ]);
 
-    const totalVacancies = event.distances.reduce<number | null>((acc, distance) => {
-      if (distance.totalVacancies == null) return acc;
-      return (acc ?? 0) + distance.totalVacancies;
-    }, null);
-
     const currentLot =
       event.lots.find((lot) => lot.status === LotStatus.ACTIVE) ??
       event.lots.find((lot) => lot.status === LotStatus.SCHEDULED) ??
@@ -638,8 +618,6 @@ export class PublicCheckoutService {
       ? event.lots.find((lot) => lot.number === currentLot.number + 1) ?? null
       : null;
     const priceCents = currentLot?.priceCents ?? event.priceFromCents;
-    const remainingSpots =
-      totalVacancies == null ? null : Math.max(totalVacancies - confirmedCount, 0);
 
     return {
       eventId: event.id,
@@ -691,6 +669,7 @@ export class PublicCheckoutService {
     const extras = this.readPurchaseExtras(payment.registration.extras);
     const extrasCents = extras.reduce((sum, extra) => sum + extra.priceCents, 0);
     const inscriptionCents =
+      payment.registration.lot?.priceCents ??
       payment.registration.distance?.priceCents ??
       Math.max(payment.amountCents - extrasCents - payment.feeCents + payment.discountCents, 0);
     const buyer = this.readPurchaseBuyer(payment.registration.athleteProfile);

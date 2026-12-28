@@ -14,16 +14,25 @@ import {
   PrismaMock,
 } from '../../testing/prisma-mock';
 import { PaymentsService } from '../payments/payments.service';
+import {
+  OCCUPYING_STATUSES,
+  ReservationService,
+} from '../reservations/reservation.service';
 import { PublicCheckoutPurchaseRequestDto } from './dto/public-checkout.dto';
 import { PublicCheckoutService } from './public-checkout.service';
 
 const TOKEN = 'tok_publico';
 const VALID_CPF = '529.982.247-25';
-const OPEN_STATUSES = {
-  in: [RegistrationStatus.PENDING_PAYMENT, RegistrationStatus.CONFIRMED],
-};
 
-type Counts = { confirmed: number; eventOpen: number; distanceOpen: number };
+/**
+ * `confirmed` alimenta o contador de confirmadas da vitrine; `byDistance` e
+ * `byLot` são as inscrições que ocupam vaga (pendentes no prazo e pagas).
+ */
+type Counts = {
+  confirmed: number;
+  byDistance: Record<string, number>;
+  byLot: Record<string, number>;
+};
 type Json = Record<string, unknown>;
 
 function lot(overrides: Json = {}) {
@@ -33,6 +42,7 @@ function lot(overrides: Json = {}) {
     name: '1º lote',
     priceCents: 10000,
     status: LotStatus.ACTIVE,
+    startsAt: null,
     endsAt: null,
     totalVacancies: null,
     soldCount: 0,
@@ -161,8 +171,15 @@ describe('PublicCheckoutService', () => {
     );
   }
 
+  let currentEvent: {
+    distances: Array<{ id: string; totalVacancies: number | null }>;
+    lots: Array<Json & { id: string }>;
+  };
+
   function mockCheckout(event: Json = {}, checkout: Json = {}) {
-    prisma.eventCheckout.findUnique.mockResolvedValue(checkoutRow(event, checkout));
+    const row = checkoutRow(event, checkout);
+    currentEvent = row.event as unknown as typeof currentEvent;
+    prisma.eventCheckout.findUnique.mockResolvedValue(row);
   }
 
   beforeEach(() => {
@@ -180,16 +197,42 @@ describe('PublicCheckoutService', () => {
       asPrismaService(prisma),
       payments as unknown as PaymentsService,
       createConfigMock({ JWT_ACCESS_SECRET: 'segredo-de-teste' }),
+      new ReservationService(asPrismaService(prisma), createConfigMock()),
     );
 
-    counts = { confirmed: 0, eventOpen: 0, distanceOpen: 0 };
+    counts = { confirmed: 0, byDistance: {}, byLot: {} };
     prisma.registration.count.mockImplementation(
-      ({ where }: { where: Json }) => {
-        if (where.distanceId) return Promise.resolve(counts.distanceOpen);
-        if (where.status === RegistrationStatus.CONFIRMED) {
-          return Promise.resolve(counts.confirmed);
-        }
-        return Promise.resolve(counts.eventOpen);
+      ({ where }: { where: Json }) =>
+        Promise.resolve(
+          typeof where.distanceId === 'string'
+            ? (counts.byDistance[where.distanceId] ?? 0)
+            : counts.confirmed,
+        ),
+    );
+    prisma.registration.groupBy.mockImplementation(({ by }: { by: string[] }) => {
+      const key = by[0];
+      const source = key === 'lotId' ? counts.byLot : counts.byDistance;
+      return Promise.resolve(
+        Object.entries(source).map(([id, total]) => ({
+          [key]: id,
+          _count: { _all: total },
+        })),
+      );
+    });
+    // A reserva relê percurso e lotes dentro da transação travada.
+    prisma.eventDistance.findFirst.mockImplementation(
+      ({ where }: { where: { id: string } }) =>
+        Promise.resolve(
+          currentEvent.distances.find((item) => item.id === where.id) ?? null,
+        ),
+    );
+    prisma.eventLot.findMany.mockImplementation(() =>
+      Promise.resolve(currentEvent.lots),
+    );
+    prisma.eventLot.update.mockImplementation(
+      ({ where, data }: { where: { id: string }; data: Json }) => {
+        const row = currentEvent.lots.find((item) => item.id === where.id);
+        return Promise.resolve(Object.assign(row ?? {}, data));
       },
     );
     mockOpenRegistrations([]);
@@ -219,7 +262,7 @@ describe('PublicCheckoutService', () => {
         remainingSpots: 100,
       });
       expect(result.distances).toEqual([
-        { id: 'dist-1', label: '10 km', priceCents: 10000 },
+        { id: 'dist-1', label: '10 km', priceCents: 10000, remainingSpots: 100 },
       ]);
     });
 
@@ -298,10 +341,12 @@ describe('PublicCheckoutService', () => {
   });
 
   describe('vagas', () => {
-    it('mostra as vagas restantes descontando as inscrições confirmadas', async () => {
-      counts.confirmed = 97;
-      const { preview } = await service.getByToken(TOKEN);
+    it('mostra as vagas restantes contando pendentes no prazo e pagas', async () => {
+      counts.confirmed = 90;
+      counts.byDistance = { 'dist-1': 97 };
+      const { preview, distances } = await service.getByToken(TOKEN);
       expect(preview.remainingSpots).toBe(3);
+      expect(distances[0].remainingSpots).toBe(3);
     });
 
     it('não limita vagas quando nenhuma distância tem limite', async () => {
@@ -310,14 +355,49 @@ describe('PublicCheckoutService', () => {
           { id: 'dist-1', label: '10 km', priceCents: 10000, totalVacancies: null },
         ],
       });
-      counts = { confirmed: 5000, eventOpen: 5000, distanceOpen: 5000 };
+      counts = { confirmed: 5000, byDistance: { 'dist-1': 5000 }, byLot: {} };
       const { preview } = await service.getByToken(TOKEN);
       expect(preview.remainingSpots).toBeNull();
       await expect(service.purchase(TOKEN, purchaseDto(), 'chave-1')).resolves.toBeDefined();
     });
 
-    it('fecha o checkout quando as confirmadas ocupam todas as vagas', async () => {
-      counts.confirmed = 100;
+    it('percurso sem limite não fica preso ao limite dos outros', async () => {
+      mockCheckout({
+        distances: [
+          { id: 'dist-1', label: '10 km', priceCents: 10000, totalVacancies: null },
+          { id: 'dist-2', label: '21 km', priceCents: 15000, totalVacancies: 50 },
+        ],
+      });
+      counts.byDistance = { 'dist-1': 400, 'dist-2': 50 };
+      const { preview, distances } = await service.getByToken(TOKEN);
+      expect(preview.remainingSpots).toBeNull();
+      expect(distances.map((item) => item.remainingSpots)).toEqual([null, 0]);
+      await expect(service.purchase(TOKEN, purchaseDto(), 'chave-1')).resolves.toBeDefined();
+    });
+
+    it('limita as vagas exibidas pelo que resta nos lotes', async () => {
+      mockCheckout({
+        lots: [
+          lot({ totalVacancies: 10 }),
+          lot({ id: 'lot-2', number: 2, status: LotStatus.SCHEDULED, totalVacancies: 5 }),
+        ],
+      });
+      counts.byDistance = { 'dist-1': 8 };
+      counts.byLot = { 'lot-1': 8 };
+      const { preview } = await service.getByToken(TOKEN);
+      expect(preview.remainingSpots).toBe(7);
+    });
+
+    it('fecha o checkout quando as vagas acabam, contando pendentes', async () => {
+      counts.confirmed = 60;
+      counts.byDistance = { 'dist-1': 100 };
+      await expect(errorCode(service.getByToken(TOKEN))).resolves.toMatchObject({
+        code: 'PRODUCT_UNAVAILABLE',
+      });
+    });
+
+    it('fecha o checkout quando o evento tem lotes e nenhum está aberto', async () => {
+      mockCheckout({ lots: [lot({ status: LotStatus.CLOSED })] });
       await expect(errorCode(service.getByToken(TOKEN))).resolves.toMatchObject({
         code: 'PRODUCT_UNAVAILABLE',
       });
@@ -330,24 +410,64 @@ describe('PublicCheckoutService', () => {
           { id: 'dist-2', label: '21 km', priceCents: 15000, totalVacancies: 50 },
         ],
       });
-      counts = { confirmed: 40, eventOpen: 60, distanceOpen: 50 };
+      counts.byDistance = { 'dist-1': 50, 'dist-2': 10 };
       await expect(
         errorCode(service.purchase(TOKEN, purchaseDto(), 'chave-1')),
       ).resolves.toMatchObject({ code: 'PRODUCT_UNAVAILABLE' });
       expect(prisma.registration.count).toHaveBeenCalledWith({
-        where: { distanceId: 'dist-1', status: OPEN_STATUSES },
+        where: { distanceId: 'dist-1', status: { in: OCCUPYING_STATUSES } },
       });
       expect(prisma.registration.create).not.toHaveBeenCalled();
       expect(payments.checkout).not.toHaveBeenCalled();
     });
 
-    it('recusa a compra quando o evento lotou, contando pendentes', async () => {
-      counts = { confirmed: 90, eventOpen: 100, distanceOpen: 99 };
+    it('recusa a compra quando o último lote esgotou', async () => {
+      mockCheckout({ lots: [lot({ totalVacancies: 10 })] });
+      counts.byDistance = { 'dist-1': 10 };
+      counts.byLot = { 'lot-1': 10 };
       await expect(
         errorCode(service.purchase(TOKEN, purchaseDto(), 'chave-1')),
       ).resolves.toMatchObject({ code: 'PRODUCT_UNAVAILABLE' });
+      expect(prisma.eventLot.update).toHaveBeenCalledWith({
+        where: { id: 'lot-1' },
+        data: { status: LotStatus.CLOSED, soldCount: 10 },
+      });
       expect(prisma.registration.create).not.toHaveBeenCalled();
       expect(payments.checkout).not.toHaveBeenCalled();
+    });
+
+    it('vira o lote esgotado e coloca a inscrição no próximo', async () => {
+      mockCheckout({
+        lots: [
+          lot({ totalVacancies: 10 }),
+          lot({ id: 'lot-2', number: 2, status: LotStatus.SCHEDULED, priceCents: 13000 }),
+        ],
+      });
+      counts.byDistance = { 'dist-1': 10 };
+      counts.byLot = { 'lot-1': 10 };
+      await service.purchase(TOKEN, purchaseDto(), 'chave-1');
+      expect(prisma.eventLot.update).toHaveBeenCalledWith({
+        where: { id: 'lot-2' },
+        data: { status: LotStatus.ACTIVE, soldCount: 0 },
+      });
+      expect(prisma.registration.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ lotId: 'lot-2' }),
+      });
+    });
+
+    it('quem já segura a última vaga pendente consegue retomar o pagamento', async () => {
+      counts.byDistance = { 'dist-1': 100 };
+      mockOpenRegistrations([
+        {
+          id: 'reg-pendente',
+          userId: 'user-1',
+          status: RegistrationStatus.PENDING_PAYMENT,
+          athleteProfile: { cpf: '52998224725' },
+        },
+      ]);
+      prisma.registration.findUniqueOrThrow.mockResolvedValue({ id: 'reg-pendente' });
+      await expect(service.purchase(TOKEN, purchaseDto(), 'chave-2')).resolves.toBeDefined();
+      expect(prisma.registration.create).not.toHaveBeenCalled();
     });
 
     it('trava o evento antes de contar as vagas dentro da transação', async () => {
@@ -356,8 +476,7 @@ describe('PublicCheckoutService', () => {
       const createOrder = prisma.registration.create.mock.invocationCallOrder[0];
       const countCalls = prisma.registration.count.mock.calls;
       const txCountIndex = countCalls.findIndex(
-        ([{ where }]: [{ where: Json }]) =>
-          where.eventId === 'ev-1' && where.status !== RegistrationStatus.CONFIRMED,
+        ([{ where }]: [{ where: Json }]) => where.distanceId === 'dist-1',
       );
       const txCountOrder =
         prisma.registration.count.mock.invocationCallOrder[txCountIndex];
@@ -368,6 +487,17 @@ describe('PublicCheckoutService', () => {
       );
       expect(lockOrder).toBeLessThan(txCountOrder);
       expect(txCountOrder).toBeLessThan(createOrder);
+    });
+
+    it('reserva a vaga com prazo conforme o meio de pagamento', async () => {
+      const before = Date.now();
+      await service.purchase(TOKEN, purchaseDto(), 'chave-1');
+      const { expiresAt } = prisma.registration.create.mock.calls[0][0].data as {
+        expiresAt: Date;
+      };
+      const held = expiresAt.getTime() - before;
+      expect(held).toBeGreaterThanOrEqual(20 * 60_000);
+      expect(held).toBeLessThan(21 * 60_000);
     });
   });
 

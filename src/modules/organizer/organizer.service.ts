@@ -27,6 +27,10 @@ import { EmailService } from '../email/email.service';
 import { RefundsService } from '../payments/refunds/refunds.service';
 import { resolveBibConfigForWrite } from '../registrations/bib-assignment';
 import {
+  OCCUPYING_STATUSES,
+  ReservationService,
+} from '../reservations/reservation.service';
+import {
   KYC_DOC_ORDER,
   parseKycDocuments,
   parseKycRejectedDocuments,
@@ -64,6 +68,7 @@ export class OrganizerService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly emailService: EmailService,
+    private readonly reservations: ReservationService,
     private readonly refundsService: RefundsService,
   ) {}
 
@@ -330,39 +335,17 @@ export class OrganizerService {
       : null;
 
     const event = await this.prisma.$transaction(async (tx) => {
+      // Percursos e lotes são atualizados no lugar: apagar e recriar soltava as
+      // inscrições (distanceId/lotId viravam null) e zerava a contagem de vagas.
+      await this.reservations.lockEvent(tx, eventId);
       if (dto.distances !== undefined) {
-        await tx.eventDistance.deleteMany({ where: { eventId } });
-        if (dto.distances.length > 0) {
-          await tx.eventDistance.createMany({
-            data: dto.distances.map((distance) => ({
-              eventId,
-              label: distance.label.trim(),
-              distanceKm: distance.distanceKm,
-              priceCents: distance.priceCents,
-              totalVacancies: distance.totalVacancies,
-              waypoints: distance.waypoints ?? undefined,
-              coordinates: distance.coordinates ?? undefined,
-            })),
-          });
-        }
+        await this.replaceEventDistances(tx, eventId, dto.distances);
       }
-
       if (dto.lots !== undefined) {
-        await tx.eventLot.deleteMany({ where: { eventId } });
-        if (dto.lots.length > 0) {
-          await tx.eventLot.createMany({
-            data: dto.lots.map((lot) => ({
-              eventId,
-              number: lot.number,
-              name: lot.name?.trim() || null,
-              priceCents: lot.priceCents,
-              startsAt: lot.startsAt ? new Date(lot.startsAt) : null,
-              endsAt: lot.endsAt ? new Date(lot.endsAt) : null,
-              totalVacancies: lot.totalVacancies,
-              status: lot.status ?? LotStatus.SCHEDULED,
-            })),
-          });
-        }
+        await this.replaceEventLots(tx, eventId, dto.lots);
+      }
+      if (dto.distances !== undefined || dto.lots !== undefined) {
+        await this.reservations.syncLots(tx, eventId);
       }
 
       return tx.event.update({
@@ -1506,6 +1489,165 @@ export class OrganizerService {
       .replace(/^-+|-+$/g, '')
       .slice(0, 60);
     return slug || 'evento';
+  }
+
+  private async replaceEventDistances(
+    tx: Prisma.TransactionClient,
+    eventId: string,
+    incoming: NonNullable<UpdateOrganizerEventDto['distances']>,
+  ) {
+    const existing = await tx.eventDistance.findMany({
+      where: { eventId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    const free = new Map(existing.map((row) => [row.id, row]));
+    const matched = new Map<number, string>();
+
+    // 1) pelo id, 2) pelo rótulo, 3) pela posição quando sobra a mesma quantidade.
+    incoming.forEach((item, index) => {
+      if (item.id && free.has(item.id)) {
+        matched.set(index, item.id);
+        free.delete(item.id);
+      }
+    });
+    incoming.forEach((item, index) => {
+      if (matched.has(index)) return;
+      const label = item.label.trim().toLowerCase();
+      const hit = [...free.values()].find(
+        (row) => row.label.trim().toLowerCase() === label,
+      );
+      if (hit) {
+        matched.set(index, hit.id);
+        free.delete(hit.id);
+      }
+    });
+    const pending = incoming
+      .map((_, index) => index)
+      .filter((index) => !matched.has(index));
+    if (pending.length === free.size) {
+      const rest = [...free.keys()];
+      pending.forEach((index, position) => {
+        matched.set(index, rest[position]);
+        free.delete(rest[position]);
+      });
+    }
+
+    if (free.size > 0) {
+      const inUse = await tx.registration.findFirst({
+        where: {
+          distanceId: { in: [...free.keys()] },
+          status: { in: OCCUPYING_STATUSES },
+        },
+        select: { distance: { select: { label: true } } },
+      });
+      if (inUse) {
+        throw new BadRequestException(
+          `O percurso "${inUse.distance?.label ?? ''}" já tem inscrições e não pode ser removido`,
+        );
+      }
+      await tx.eventDistance.deleteMany({ where: { id: { in: [...free.keys()] } } });
+    }
+
+    for (const [index, item] of incoming.entries()) {
+      const data = {
+        label: item.label.trim(),
+        distanceKm: item.distanceKm ?? null,
+        priceCents: item.priceCents,
+        totalVacancies: item.totalVacancies ?? null,
+      };
+      const id = matched.get(index);
+      if (id) {
+        await tx.eventDistance.update({
+          where: { id },
+          data: {
+            ...data,
+            waypoints: item.waypoints ?? Prisma.DbNull,
+            coordinates: item.coordinates ?? Prisma.DbNull,
+          },
+        });
+      } else {
+        await tx.eventDistance.create({
+          data: {
+            eventId,
+            ...data,
+            waypoints: item.waypoints ?? undefined,
+            coordinates: item.coordinates ?? undefined,
+          },
+        });
+      }
+    }
+  }
+
+  private async replaceEventLots(
+    tx: Prisma.TransactionClient,
+    eventId: string,
+    incoming: NonNullable<UpdateOrganizerEventDto['lots']>,
+  ) {
+    const existing = await tx.eventLot.findMany({ where: { eventId } });
+    const free = new Map(existing.map((row) => [row.id, row]));
+    const matched = new Map<number, string>();
+
+    incoming.forEach((item, index) => {
+      if (item.id && free.has(item.id)) {
+        matched.set(index, item.id);
+        free.delete(item.id);
+      }
+    });
+    incoming.forEach((item, index) => {
+      if (matched.has(index)) return;
+      const hit = [...free.values()].find((row) => row.number === item.number);
+      if (hit) {
+        matched.set(index, hit.id);
+        free.delete(hit.id);
+      }
+    });
+
+    if (free.size > 0) {
+      const inUse = await tx.registration.findFirst({
+        where: {
+          lotId: { in: [...free.keys()] },
+          status: { in: OCCUPYING_STATUSES },
+        },
+        select: { lot: { select: { number: true } } },
+      });
+      if (inUse) {
+        throw new BadRequestException(
+          `O lote ${inUse.lot?.number ?? ''} já tem inscrições e não pode ser removido`,
+        );
+      }
+      await tx.eventLot.deleteMany({ where: { id: { in: [...free.keys()] } } });
+    }
+
+    // Dois passos na numeração: (eventId, number) é único e os lotes podem trocar de ordem.
+    const kept = [...matched.values()];
+    for (const [position, id] of kept.entries()) {
+      await tx.eventLot.update({
+        where: { id },
+        data: { number: -(position + 1) },
+      });
+    }
+
+    for (const [index, item] of incoming.entries()) {
+      const data = {
+        number: item.number,
+        name: item.name?.trim() || null,
+        priceCents: item.priceCents,
+        startsAt: item.startsAt ? new Date(item.startsAt) : null,
+        endsAt: item.endsAt ? new Date(item.endsAt) : null,
+        totalVacancies: item.totalVacancies ?? null,
+      };
+      const id = matched.get(index);
+      if (id) {
+        await tx.eventLot.update({
+          where: { id },
+          data: { ...data, ...(item.status ? { status: item.status } : {}) },
+        });
+      } else {
+        await tx.eventLot.create({
+          data: { eventId, ...data, status: item.status ?? LotStatus.SCHEDULED },
+        });
+      }
+    }
   }
 
   private resolvePriceFromCents(dto: {
