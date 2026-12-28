@@ -21,6 +21,7 @@ API REST compartilhada pelo **mobile (atleta)**, pelo **web (site + painel do or
 | [Pagamentos](./pagamentos.md) | Pagar.me: configuração, fluxo e webhook |
 | [Vagas e lotes](./vagas-e-lotes.md) | Reserva com prazo, limite por percurso e virada de lote |
 | [Platform admin](./platform-admin.md) | Overview, orgs, financeiro, disputas, suporte, segurança |
+| [Backup e restauração](./backup.md) | Backup diário do banco e dos documentos, como ligar e como restaurar |
 
 ---
 
