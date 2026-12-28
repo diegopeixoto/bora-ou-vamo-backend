@@ -22,6 +22,8 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { AuthenticatedUser } from '../src/modules/auth/types/auth.types';
+import { SandboxGateway } from '../src/modules/payments/gateway/sandbox.gateway';
+import { PaymentsService } from '../src/modules/payments/payments.service';
 import { RegistrationsService } from '../src/modules/registrations/registrations.service';
 import { ReservationService } from '../src/modules/reservations/reservation.service';
 
@@ -33,6 +35,23 @@ const reservations = new ReservationService(
 const registrations = new RegistrationsService(
   prisma as unknown as PrismaService,
   reservations,
+);
+const emailsSent: string[] = [];
+const payments = new PaymentsService(
+  prisma as unknown as PrismaService,
+  new ConfigService(),
+  {
+    sendByKey: ({ to }: { to: string }) => {
+      emailsSent.push(to);
+      return Promise.resolve();
+    },
+  } as never,
+  {
+    webOrigin: () => 'http://localhost',
+    sendPasswordSetupEmail: () => Promise.resolve('http://localhost/senha'),
+  } as never,
+  reservations,
+  new SandboxGateway(true),
 );
 
 const MINUTE = 60 * 1000;
@@ -319,6 +338,79 @@ const tests: Array<[string, () => Promise<void>]> = [
       );
       assert.deepEqual(result, { confirmed: false, reason: 'CANCELLED' });
       await register(await createUser(), event.id, fiveK.id);
+    },
+  ],
+  [
+    'checkout grava o prazo do meio de pagamento e o pagamento confirma a inscrição',
+    async () => {
+      const event = await createEvent({
+        distanceVacancies: 3,
+        lots: [{ number: 1, priceCents: 9900, totalVacancies: 3 }],
+      });
+      await prisma.event.update({
+        where: { id: event.id },
+        data: { acceptBoleto: true },
+      });
+      const fiveK = event.distances.find((d) => d.label === '5K')!;
+      const user = await createUser();
+      const row = await register(user, event.id, fiveK.id);
+
+      const pix = await payments.checkout(
+        user,
+        { registrationId: row.id, method: PaymentMethod.PIX } as never,
+        randomUUID(),
+      );
+      let stored = await prisma.registration.findUniqueOrThrow({ where: { id: row.id } });
+      const pixHold = stored.expiresAt!.getTime() - Date.now();
+      assert.ok(pixHold > 19 * MINUTE && pixHold <= 20 * MINUTE, 'Pix segura 20 min');
+
+      const boleto = await payments.checkout(
+        user,
+        { registrationId: row.id, method: PaymentMethod.BOLETO } as never,
+        randomUUID(),
+      );
+      assert.notEqual(boleto.id, pix.id);
+      stored = await prisma.registration.findUniqueOrThrow({ where: { id: row.id } });
+      const boletoHold = stored.expiresAt!.getTime() - Date.now();
+      assert.ok(boletoHold > 4.9 * DAY && boletoHold <= 5 * DAY, 'boleto segura 5 dias');
+
+      const before = emailsSent.length;
+      assert.deepEqual(await payments.applyGatewayStatus(boleto.id, 'paid'), {
+        changed: true,
+      });
+      stored = await prisma.registration.findUniqueOrThrow({ where: { id: row.id } });
+      assert.equal(stored.status, RegistrationStatus.CONFIRMED);
+      assert.equal(stored.pricePaidCents, boleto.amountCents);
+      assert.equal(emailsSent.length, before + 1);
+    },
+  ],
+  [
+    'pagamento tardio sem vaga fica PAID marcado para estorno e não confirma',
+    async () => {
+      const event = await createEvent({ distanceVacancies: 1 });
+      const fiveK = event.distances.find((d) => d.label === '5K')!;
+      const user = await createUser();
+      const row = await register(user, event.id, fiveK.id);
+      const pix = await payments.checkout(
+        user,
+        { registrationId: row.id, method: PaymentMethod.PIX } as never,
+        randomUUID(),
+      );
+      assert.equal(await expireAndCount(event.id, new Date(Date.now() + 21 * MINUTE)), 1);
+      await register(await createUser(), event.id, fiveK.id);
+
+      const before = emailsSent.length;
+      assert.deepEqual(await payments.applyGatewayStatus(pix.id, 'paid'), {
+        changed: false,
+      });
+      const payment = await prisma.payment.findUniqueOrThrow({
+        where: { id: pix.id },
+        include: { registration: true },
+      });
+      assert.equal(payment.status, PaymentStatus.PAID);
+      assert.equal(payment.failureReason, 'refund_due:SOLD_OUT');
+      assert.equal(payment.registration.status, RegistrationStatus.CANCELLED);
+      assert.equal(emailsSent.length, before, 'sem e-mail de confirmação');
     },
   ],
 ];

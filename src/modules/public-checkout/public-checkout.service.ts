@@ -302,14 +302,6 @@ export class PublicCheckoutService {
       },
     );
 
-    // Quem retoma uma inscrição pendente trocando o meio de pagamento ganha
-    // o prazo do novo meio (boleto segura a vaga por mais tempo que Pix).
-    await this.reservations.extendHoldForPayment(
-      this.prisma,
-      registration.id,
-      dto.method,
-    );
-
     const stored = await this.prisma.payment.findUniqueOrThrow({
       where: { id: payment.id },
       include: PURCHASE_INCLUDE,

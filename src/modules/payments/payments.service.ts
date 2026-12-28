@@ -27,6 +27,7 @@ import { AuthService } from '../auth/auth.service';
 import { EmailService } from '../email/email.service';
 import { normalizeCheckoutConfig } from '../organizer/checkout/checkout-config';
 import { assignBibIfNeeded } from '../registrations/bib-assignment';
+import { ReservationService } from '../reservations/reservation.service';
 import {
   GatewayCharge,
   GatewayChargeStatus,
@@ -45,6 +46,8 @@ import {
 } from './dto/payments.dto';
 
 const CARD_BOLETO_FEE_CENTS = 800;
+/** Prefixo de `Payment.failureReason` para pagamento aprovado que não virou inscrição e precisa de estorno. */
+export const REFUND_DUE_PREFIX = 'refund_due:';
 
 /** Dados que só quem chama o checkout conhece (comprador e cartão). */
 export interface CheckoutGatewayContext {
@@ -72,6 +75,7 @@ export class PaymentsService {
     private readonly config: ConfigService,
     private readonly emailService: EmailService,
     private readonly authService: AuthService,
+    private readonly reservations: ReservationService,
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
     @Optional()
     @Inject(PAYMENT_REFUND_EVENT_HANDLER)
@@ -231,7 +235,7 @@ export class PaymentsService {
         await tx.payment.delete({ where: { id: registration.payment.id } });
       }
 
-      return tx.payment.create({
+      const created = await tx.payment.create({
         data: {
           registrationId: registration.id,
           method: dto.method,
@@ -245,6 +249,9 @@ export class PaymentsService {
           couponId: coupon?.id,
         },
       });
+      // A vaga fica reservada pelo prazo do meio de pagamento escolhido.
+      await this.reservations.extendHoldForPayment(tx, registration.id, dto.method);
+      return created;
     });
 
     if (quote.totalCents <= 0) {
@@ -516,17 +523,24 @@ export class PaymentsService {
           where: { id: paymentId },
         });
 
-        // Ponto de extensão da reserva de vagas: a confirmação da inscrição
-        // (inclusive a que expirou antes de o pagamento chegar) entra aqui.
-        await tx.registration.update({
-          where: { id: payment.registrationId },
-          data: {
-            status: RegistrationStatus.CONFIRMED,
-            pricePaidCents: payment.amountCents,
-            paidAt: new Date(),
-            cancelledAt: null,
-          },
-        });
+        // A reserva de vagas confirma a inscrição. Se o prazo já tinha
+        // vencido, ela só volta se ainda houver vaga; sem vaga o pagamento
+        // fica PAID com a inscrição cancelada, marcado para estorno.
+        const result = await this.reservations.confirmPaid(
+          tx,
+          payment.registrationId,
+          payment.amountCents,
+        );
+        if (!result.confirmed) {
+          await tx.payment.update({
+            where: { id: paymentId },
+            data: { failureReason: `${REFUND_DUE_PREFIX}${result.reason}` },
+          });
+          this.logger.warn(
+            `Pagamento ${paymentId} aprovado sem vaga para a inscrição ${payment.registrationId} (${result.reason}): estorno pendente`,
+          );
+          return false;
+        }
         await assignBibIfNeeded(tx, payment.registrationId);
         if (payment.couponId) {
           await tx.coupon.update({

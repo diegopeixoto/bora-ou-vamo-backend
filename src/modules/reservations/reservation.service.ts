@@ -74,7 +74,8 @@ export class ReservationService {
       return this.numberEnv('RESERVATION_CARD_MINUTES', 15) * MINUTE_MS;
     }
     if (method === PaymentMethod.PIX) {
-      return this.numberEnv('RESERVATION_PIX_MINUTES', 15) * MINUTE_MS;
+      // QR de 15 min no gateway + folga para o webhook chegar.
+      return this.numberEnv('RESERVATION_PIX_MINUTES', 20) * MINUTE_MS;
     }
     return this.numberEnv('RESERVATION_UNPAID_MINUTES', 15) * MINUTE_MS;
   }
