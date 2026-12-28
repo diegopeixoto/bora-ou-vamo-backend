@@ -22,6 +22,12 @@ import {
 import { AuthService } from '../auth/auth.service';
 import { AuthenticatedUser } from '../auth/types/auth.types';
 import { EmailService } from '../email/email.service';
+import {
+  FeeRule,
+  computeBuyerFeeCents,
+  findFeeRule,
+} from '../payment-fees/payment-fees.rules';
+import { PaymentFeesService } from '../payment-fees/payment-fees.service';
 import { assignBibIfNeeded } from '../registrations/bib-assignment';
 import {
   GatewayCharge,
@@ -74,6 +80,26 @@ describe('PaymentsService', () => {
   let emailService: { sendByKey: jest.Mock };
   let authService: { webOrigin: jest.Mock; sendPasswordSetupEmail: jest.Mock };
 
+  // Tabela de taxas do Pagar.me que a migração grava (PaymentFeeRule).
+  const feeRules: FeeRule[] = [
+    { provider: 'pagarme', method: PaymentMethod.PIX, installmentsFrom: 1, installmentsTo: 1, percent: 0.89, fixedCents: 35, payoutDelayDays: 2, chargeBuyer: true },
+    { provider: 'pagarme', method: PaymentMethod.BOLETO, installmentsFrom: 1, installmentsTo: 1, percent: 0, fixedCents: 334, payoutDelayDays: 2, chargeBuyer: true },
+    { provider: 'pagarme', method: PaymentMethod.CARD, installmentsFrom: 1, installmentsTo: 1, percent: 3.7, fixedCents: 70, payoutDelayDays: 2, chargeBuyer: true },
+    { provider: 'pagarme', method: PaymentMethod.CARD, installmentsFrom: 2, installmentsTo: 12, percent: 4.1, fixedCents: 70, payoutDelayDays: 2, chargeBuyer: true },
+  ];
+  const paymentFees = {
+    buyerFeeCents: async (input: {
+      provider?: string | null;
+      method: PaymentMethod;
+      installments?: number;
+      baseCents: number;
+    }) =>
+      computeBuyerFeeCents(
+        findFeeRule(feeRules, input.provider, input.method, input.installments),
+        input.baseCents,
+      ),
+  };
+
   function build(
     config: Record<string, unknown> = {},
     gateway: PaymentGateway = new SandboxGateway(true),
@@ -85,6 +111,7 @@ describe('PaymentsService', () => {
       emailService as unknown as EmailService,
       authService as unknown as AuthService,
       gateway,
+      paymentFees as unknown as PaymentFeesService,
       refundHandler,
     );
   }
@@ -151,7 +178,7 @@ describe('PaymentsService', () => {
       );
     }
 
-    it('não cobra taxa no PIX', async () => {
+    it('cobra do comprador o custo do gateway no PIX (0,89% + R$ 0,35)', async () => {
       mockDistance(10000);
       const quote = await build().computeCheckoutQuote(
         'ev-1',
@@ -161,18 +188,29 @@ describe('PaymentsService', () => {
       expect(quote).toMatchObject({
         inscriptionCents: 10000,
         discountCents: 0,
-        feeCents: 0,
-        totalCents: 10000,
+        feeCents: 126,
+        totalCents: 10126,
       });
     });
 
-    it.each([PaymentMethod.CARD, PaymentMethod.BOLETO])(
-      'cobra taxa de R$ 8,00 em %s',
-      async (method) => {
+    it.each([
+      [PaymentMethod.CARD, 1, 457],
+      [PaymentMethod.CARD, 3, 501],
+      [PaymentMethod.BOLETO, undefined, 334],
+    ])(
+      'cobra a taxa da tabela em %s (%s parcelas)',
+      async (method, installments, feeCents) => {
         mockDistance(10000);
-        const quote = await build().computeCheckoutQuote('ev-1', 'dist-1', method);
-        expect(quote.feeCents).toBe(800);
-        expect(quote.totalCents).toBe(10800);
+        const quote = await build().computeCheckoutQuote(
+          'ev-1',
+          'dist-1',
+          method,
+          undefined,
+          undefined,
+          installments,
+        );
+        expect(quote.feeCents).toBe(feeCents);
+        expect(quote.totalCents).toBe(10000 + feeCents);
       },
     );
 
@@ -186,7 +224,8 @@ describe('PaymentsService', () => {
         ' bora10 ',
       );
       expect(quote.discountCents).toBe(1000);
-      expect(quote.totalCents).toBe(9000);
+      // Taxa sobre o valor já com desconto: teto((9000 + 35) / (1 - 0,0089)).
+      expect(quote.totalCents).toBe(9117);
       expect(prisma.coupon.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({ code: 'BORA10', active: true }),
@@ -194,7 +233,7 @@ describe('PaymentsService', () => {
       );
     });
 
-    it('limita o cupom de valor fixo ao preço da inscrição, mantendo a taxa', async () => {
+    it('limita o cupom de valor fixo ao preço da inscrição; sem valor a cobrar não há taxa', async () => {
       mockDistance(5000);
       mockCoupon({ type: CouponType.FIXED, value: 9000 });
       const quote = await build().computeCheckoutQuote(
@@ -204,7 +243,8 @@ describe('PaymentsService', () => {
         'GRANDE',
       );
       expect(quote.discountCents).toBe(5000);
-      expect(quote.totalCents).toBe(800);
+      expect(quote.feeCents).toBe(0);
+      expect(quote.totalCents).toBe(0);
     });
 
     it('ignora cupom que já atingiu o limite de usos', async () => {
@@ -217,7 +257,7 @@ describe('PaymentsService', () => {
         'ESGOTADO',
       );
       expect(quote.coupon).toBeNull();
-      expect(quote.totalCents).toBe(10000);
+      expect(quote.totalCents).toBe(10126);
     });
 
     it('ignora cupom quando o evento não aceita cupons', async () => {
@@ -252,7 +292,8 @@ describe('PaymentsService', () => {
         ['camiseta', 'medalha'],
       );
       expect(quote.extrasCents).toBe(4000);
-      expect(quote.totalCents).toBe(14000);
+      // Extras entram na base da taxa: teto((14000 + 35) / (1 - 0,0089)).
+      expect(quote.totalCents).toBe(14162);
     });
 
     it('falha quando a distância não pertence ao evento', async () => {
@@ -414,7 +455,7 @@ describe('PaymentsService', () => {
               registrationId: 'reg-1',
               status: PaymentStatus.PENDING,
               idempotencyKey: 'chave-1',
-              amountCents: method === PaymentMethod.PIX ? 10000 : 10800,
+              amountCents: method === PaymentMethod.PIX ? 10126 : 10457,
             }),
           }),
         );
@@ -501,7 +542,7 @@ describe('PaymentsService', () => {
           expect.objectContaining({
             paymentId: 'pay-1',
             registrationId: 'reg-1',
-            amountCents: 10000,
+            amountCents: 10126,
             method: 'pix',
             idempotencyKey: 'pay-1',
             pix: { expiresInSeconds: 600 },
@@ -532,7 +573,7 @@ describe('PaymentsService', () => {
         prisma.payment.updateMany.mockResolvedValue({ count: 1 });
         const gateway = fakeGateway();
         gateway.createCharge.mockResolvedValue(
-          gatewayCharge({ status: 'paid', amountCents: 10800 }),
+          gatewayCharge({ status: 'paid', amountCents: 10501 }),
         );
 
         await build({}, gateway).checkout(athlete, cardDto, 'chave-1', buyer);
@@ -540,7 +581,8 @@ describe('PaymentsService', () => {
         expect(gateway.createCharge).toHaveBeenCalledWith(
           expect.objectContaining({
             method: 'credit_card',
-            amountCents: 10800,
+            // 3x: faixa de 2 a 12 parcelas da tabela (4,1% + R$ 0,70).
+            amountCents: 10501,
             card: {
               token: 'token_abc',
               installments: 3,

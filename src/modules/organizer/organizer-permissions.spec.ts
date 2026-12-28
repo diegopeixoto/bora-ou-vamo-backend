@@ -7,6 +7,7 @@ import {
 } from '../../testing/prisma-mock';
 import { AuthenticatedUser } from '../auth/types/auth.types';
 import { EmailService } from '../email/email.service';
+import { RefundsService } from '../payments/refunds/refunds.service';
 import { OrganizerService } from './organizer.service';
 
 const organizer: AuthenticatedUser = {
@@ -26,6 +27,7 @@ describe('OrganizerService: isolamento entre organizações', () => {
     service = new OrganizerService(
       asPrismaService(prisma),
       { sendByKey: jest.fn() } as unknown as EmailService,
+      {} as unknown as RefundsService,
     );
     prisma.organizationMember.findFirst.mockResolvedValue({
       userId: organizer.id,

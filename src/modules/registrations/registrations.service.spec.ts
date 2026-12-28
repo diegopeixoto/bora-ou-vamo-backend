@@ -10,6 +10,7 @@ import {
   PrismaMock,
 } from '../../testing/prisma-mock';
 import { AuthenticatedUser } from '../auth/types/auth.types';
+import { RefundsService } from '../payments/refunds/refunds.service';
 import { RegistrationsService } from './registrations.service';
 
 const athlete: AuthenticatedUser = {
@@ -38,7 +39,10 @@ describe('RegistrationsService', () => {
 
   beforeEach(() => {
     prisma = createPrismaMock();
-    service = new RegistrationsService(asPrismaService(prisma));
+    service = new RegistrationsService(
+      asPrismaService(prisma),
+      {} as unknown as RefundsService,
+    );
     prisma.event.findUnique.mockResolvedValue(eventRow());
     prisma.registration.findFirst.mockResolvedValue(null);
   });
