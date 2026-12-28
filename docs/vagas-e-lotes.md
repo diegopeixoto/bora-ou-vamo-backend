@@ -48,6 +48,13 @@ usado pelo checkout público e por `POST /registrations`.
 - Editar o evento atualiza percursos e lotes no lugar (casando por id, depois
   por rótulo/número). Remover percurso ou lote que já tem inscrição é recusado.
 
+## Preço
+
+O valor da inscrição é o preço do lote (`PaymentsService.resolveInscriptionCents`):
+a inscrição já criada paga o lote em que entrou, e a cotação antes da inscrição
+usa o lote aberto. `EventDistance.priceCents` só vale para evento sem lote à
+venda. Cupom, taxa e extras são calculados sobre esse valor.
+
 ## Teste
 
 `npm run test:reservations` contra um Postgres descartável com as migrations

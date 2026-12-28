@@ -451,6 +451,55 @@ const tests: Array<[string, () => Promise<void>]> = [
       await assert.rejects(register(await createUser(), event.id, tenK.id));
     },
   ],
+  [
+    'cobrança usa o preço do lote em que a inscrição entrou',
+    async () => {
+      const event = await createEvent({
+        distanceVacancies: null,
+        lots: [
+          { number: 1, priceCents: 7900, totalVacancies: 1 },
+          { number: 2, priceCents: 12900 },
+        ],
+      });
+      const tenK = event.distances.find((d) => d.label === '10K')!;
+      const quote = () =>
+        payments.computeCheckoutQuote(event.id, tenK.id, PaymentMethod.PIX);
+
+      // O percurso está com R$ 99; quem manda é o lote aberto.
+      await reservations.rolloverDueLots();
+      assert.equal((await quote()).totalCents, 7900);
+
+      const first = await createUser();
+      const firstRow = await register(first, event.id, tenK.id);
+      // O lote 1 esgotou com essa inscrição: a vitrine já cota o lote 2...
+      assert.equal((await quote()).totalCents, 12900);
+      // ...mas quem entrou no lote 1 paga o lote 1, e no cartão soma a taxa.
+      const paidFirst = await payments.checkout(
+        first,
+        { registrationId: firstRow.id, method: PaymentMethod.PIX } as never,
+        randomUUID(),
+      );
+      assert.equal(paidFirst.amountCents, 7900);
+
+      const second = await createUser();
+      const secondRow = await register(second, event.id, tenK.id);
+      const paidSecond = await payments.checkout(
+        second,
+        { registrationId: secondRow.id, method: PaymentMethod.PIX } as never,
+        randomUUID(),
+      );
+      assert.equal(paidSecond.amountCents, 12900);
+
+      // Evento sem lotes continua cobrando o preço do percurso.
+      const plain = await createEvent({ distanceVacancies: null });
+      const plainQuote = await payments.computeCheckoutQuote(
+        plain.id,
+        plain.distances[0].id,
+        PaymentMethod.PIX,
+      );
+      assert.equal(plainQuote.totalCents, 9900);
+    },
+  ],
 ];
 
 async function main() {

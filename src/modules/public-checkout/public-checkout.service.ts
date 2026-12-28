@@ -49,6 +49,7 @@ const PURCHASE_INCLUDE = {
   registration: {
     include: {
       distance: { select: { label: true, priceCents: true } },
+      lot: { select: { priceCents: true } },
       user: { select: { passwordHash: true } },
       event: {
         select: {
@@ -102,6 +103,8 @@ export class PublicCheckoutService {
       });
     }
 
+    const activeLot = ctx.event.lots.find((lot) => lot.status === LotStatus.ACTIVE);
+
     return {
       preview: ctx.preview,
       config: toPublicCheckoutConfig(ctx.config),
@@ -109,7 +112,8 @@ export class PublicCheckoutService {
       distances: ctx.event.distances.map((distance) => ({
         id: distance.id,
         label: distance.label,
-        priceCents: distance.priceCents,
+        // Com lote aberto, o valor da inscrição é o do lote.
+        priceCents: activeLot?.priceCents ?? distance.priceCents,
         remainingSpots: ctx.availability.byDistance.get(distance.id) ?? null,
       })),
     };
@@ -664,6 +668,7 @@ export class PublicCheckoutService {
     const extras = this.readPurchaseExtras(payment.registration.extras);
     const extrasCents = extras.reduce((sum, extra) => sum + extra.priceCents, 0);
     const inscriptionCents =
+      payment.registration.lot?.priceCents ??
       payment.registration.distance?.priceCents ??
       Math.max(payment.amountCents - extrasCents - payment.feeCents + payment.discountCents, 0);
     const buyer = this.readPurchaseBuyer(payment.registration.athleteProfile);

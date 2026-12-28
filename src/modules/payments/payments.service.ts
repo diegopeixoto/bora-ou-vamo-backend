@@ -15,6 +15,7 @@ import { ConfigService } from '@nestjs/config';
 import {
   CouponType,
   EventStatus,
+  LotStatus,
   PaymentMethod,
   PaymentStatus,
   Prisma,
@@ -120,7 +121,9 @@ export class PaymentsService {
       const distance = await this.prisma.eventDistance.findFirst({
         where: { id: dto.distanceId, eventId: dto.eventId },
       });
-      inscriptionCents = distance?.priceCents ?? 0;
+      inscriptionCents = distance
+        ? await this.resolveInscriptionCents(dto.eventId, distance.priceCents)
+        : 0;
     } else {
       const event = await this.prisma.event.findUnique({
         where: { id: dto.eventId },
@@ -206,6 +209,7 @@ export class PaymentsService {
       dto.method,
       dto.couponCode,
       extraIds,
+      registration.lotId,
     );
 
     const coupon = dto.couponCode
@@ -950,6 +954,7 @@ export class PaymentsService {
     method: PaymentMethod,
     couponCode?: string,
     extraIds?: string[],
+    lotId?: string | null,
   ) {
     const distance = await this.prisma.eventDistance.findFirst({
       where: { id: distanceId, eventId },
@@ -960,7 +965,11 @@ export class PaymentsService {
       throw new NotFoundException('Distância não encontrada');
     }
 
-    const inscriptionCents = distance.priceCents;
+    const inscriptionCents = await this.resolveInscriptionCents(
+      eventId,
+      distance.priceCents,
+      lotId,
+    );
     const extrasCents = await this.sumPublishedExtras(eventId, extraIds);
     const coupon = couponCode
       ? await this.findValidCoupon(couponCode, eventId)
@@ -976,6 +985,29 @@ export class PaymentsService {
       Math.max(inscriptionCents - discountCents, 0) + extrasCents + feeCents;
 
     return { inscriptionCents, discountCents, feeCents, totalCents, coupon, extrasCents };
+  }
+
+  /**
+   * Valor da inscrição: o preço do lote. Inscrição já criada paga o lote em
+   * que entrou; cotação antes da inscrição usa o lote aberto. O preço do
+   * percurso só vale para evento sem lote à venda.
+   */
+  async resolveInscriptionCents(
+    eventId: string,
+    distancePriceCents: number,
+    lotId?: string | null,
+  ): Promise<number> {
+    const lot = lotId
+      ? await this.prisma.eventLot.findFirst({
+          where: { id: lotId, eventId },
+          select: { priceCents: true },
+        })
+      : await this.prisma.eventLot.findFirst({
+          where: { eventId, status: LotStatus.ACTIVE },
+          orderBy: { number: 'asc' },
+          select: { priceCents: true },
+        });
+    return lot?.priceCents ?? distancePriceCents;
   }
 
   computeCheckoutQuote(
