@@ -195,6 +195,12 @@ export class EventDistanceDto {
     description: 'Polyline do trajeto',
   })
   coordinates!: EventRoutePointDto[] | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Vagas que ainda podem ser compradas neste percurso (null = sem limite). Só vem no detalhe do evento.',
+  })
+  remainingSpots?: number | null;
 }
 
 export class EventRouteDto {

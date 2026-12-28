@@ -10,6 +10,7 @@ import {
   RegistrationStatus,
 } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { loadEventAvailability } from '../../reservations/availability';
 import { AuthenticatedUser } from '../../auth/types/auth.types';
 import {
   CheckoutConfig,
@@ -285,14 +286,6 @@ export class OrganizerCheckoutService {
       },
     });
 
-    const totalVacancies = event.distances.reduce<number | null>(
-      (acc, distance) => {
-        if (distance.totalVacancies == null) return acc;
-        return (acc ?? 0) + distance.totalVacancies;
-      },
-      null,
-    );
-
     const currentLot =
       event.lots.find((lot) => lot.status === LotStatus.ACTIVE) ??
       event.lots.find((lot) => lot.status === LotStatus.SCHEDULED) ??
@@ -302,8 +295,7 @@ export class OrganizerCheckoutService {
       : null;
 
     const priceCents = currentLot?.priceCents ?? event.priceFromCents;
-    const remainingSpots =
-      totalVacancies == null ? null : Math.max(totalVacancies - confirmedCount, 0);
+    const { remainingSpots } = await loadEventAvailability(this.prisma, event);
 
     return {
       eventId: event.id,

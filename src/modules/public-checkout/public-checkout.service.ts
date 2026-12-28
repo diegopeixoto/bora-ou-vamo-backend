@@ -26,6 +26,7 @@ import {
   toPublicCheckoutConfig,
 } from '../organizer/checkout/checkout-config';
 import { PaymentsService } from '../payments/payments.service';
+import { loadEventAvailability } from '../reservations/availability';
 import {
   ReservationService,
   VacancyUnavailableError,
@@ -109,6 +110,7 @@ export class PublicCheckoutService {
         id: distance.id,
         label: distance.label,
         priceCents: distance.priceCents,
+        remainingSpots: ctx.availability.byDistance.get(distance.id) ?? null,
       })),
     };
   }
@@ -148,7 +150,7 @@ export class PublicCheckoutService {
       throw new BadRequestException('Header Idempotency-Key é obrigatório');
     }
 
-    const ctx = await this.requireAvailableCheckout(token);
+    const ctx = await this.requireAvailableCheckout(token, { allowSoldOut: true });
     const buyer = this.validateBuyer(dto, ctx.config);
     this.assertDistance(ctx.event, dto.distanceId);
     this.assertMethodAccepted(ctx.event, dto.method);
@@ -361,7 +363,10 @@ export class PublicCheckoutService {
     });
   }
 
-  private async requireAvailableCheckout(token: string) {
+  private async requireAvailableCheckout(
+    token: string,
+    options: { allowSoldOut?: boolean } = {},
+  ) {
     const normalized = token?.trim() ?? '';
     if (!normalized) {
       this.fail('CHECKOUT_INVALID', 'Checkout inválido', HttpStatus.BAD_REQUEST);
@@ -403,7 +408,7 @@ export class PublicCheckoutService {
     if (event.distances.length === 0) {
       this.fail('PRODUCT_UNAVAILABLE', 'Produto indisponível', HttpStatus.NOT_FOUND);
     }
-    if (event.lots.length > 0 && !activeLot) {
+    if (event.lots.length > 0 && !activeLot && !options.allowSoldOut) {
       // Evento com lotes só vende enquanto houver um lote aberto.
       this.fail('PRODUCT_UNAVAILABLE', 'Produto indisponível', HttpStatus.NOT_FOUND);
     }
@@ -416,12 +421,15 @@ export class PublicCheckoutService {
     }
 
     const config = normalizeCheckoutConfig(checkout.published);
-    const preview = await this.toPreview(event);
-    if (preview.remainingSpots === 0) {
+    const availability = await loadEventAvailability(this.prisma, event);
+    const preview = await this.toPreview(event, availability.remainingSpots);
+    // Na compra quem decide é a transação travada: quem já segura uma vaga
+    // pendente precisa conseguir retomar o pagamento com o evento esgotado.
+    if (preview.remainingSpots === 0 && !options.allowSoldOut) {
       this.fail('PRODUCT_UNAVAILABLE', 'Produto indisponível', HttpStatus.NOT_FOUND);
     }
 
-    return { event, checkout, config, preview };
+    return { event, checkout, config, preview, availability };
   }
 
   private fail(
@@ -583,7 +591,10 @@ export class PublicCheckoutService {
     return athletes;
   }
 
-  private async toPreview(event: EventForPublicCheckout) {
+  private async toPreview(
+    event: EventForPublicCheckout,
+    remainingSpots: number | null,
+  ) {
     const [confirmedCount, confirmedAthletes] = await Promise.all([
       this.prisma.registration.count({
         where: {
@@ -594,11 +605,6 @@ export class PublicCheckoutService {
       this.listConfirmedAthletes(event.id),
     ]);
 
-    const totalVacancies = event.distances.reduce<number | null>((acc, distance) => {
-      if (distance.totalVacancies == null) return acc;
-      return (acc ?? 0) + distance.totalVacancies;
-    }, null);
-
     const currentLot =
       event.lots.find((lot) => lot.status === LotStatus.ACTIVE) ??
       event.lots.find((lot) => lot.status === LotStatus.SCHEDULED) ??
@@ -607,8 +613,6 @@ export class PublicCheckoutService {
       ? event.lots.find((lot) => lot.number === currentLot.number + 1) ?? null
       : null;
     const priceCents = currentLot?.priceCents ?? event.priceFromCents;
-    const remainingSpots =
-      totalVacancies == null ? null : Math.max(totalVacancies - confirmedCount, 0);
 
     return {
       eventId: event.id,

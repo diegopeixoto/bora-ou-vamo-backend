@@ -24,6 +24,7 @@ import { PrismaService } from '../src/prisma/prisma.service';
 import { AuthenticatedUser } from '../src/modules/auth/types/auth.types';
 import { SandboxGateway } from '../src/modules/payments/gateway/sandbox.gateway';
 import { PaymentsService } from '../src/modules/payments/payments.service';
+import { loadEventAvailability } from '../src/modules/reservations/availability';
 import { RegistrationsService } from '../src/modules/registrations/registrations.service';
 import { ReservationService } from '../src/modules/reservations/reservation.service';
 
@@ -411,6 +412,43 @@ const tests: Array<[string, () => Promise<void>]> = [
       assert.equal(payment.failureReason, 'refund_due:SOLD_OUT');
       assert.equal(payment.registration.status, RegistrationStatus.CANCELLED);
       assert.equal(emailsSent.length, before, 'sem e-mail de confirmação');
+    },
+  ],
+  [
+    'vagas exibidas batem com o que a compra aceita',
+    async () => {
+      const event = await createEvent({
+        distanceVacancies: 2,
+        lots: [
+          { number: 1, priceCents: 9900, totalVacancies: 3 },
+          { number: 2, priceCents: 12900, totalVacancies: 1 },
+        ],
+      });
+      const fiveK = event.distances.find((d) => d.label === '5K')!;
+      const tenK = event.distances.find((d) => d.label === '10K')!;
+      const read = async () => {
+        const fresh = await prisma.event.findUniqueOrThrow({
+          where: { id: event.id },
+          include: { distances: true, lots: true },
+        });
+        const a = await loadEventAvailability(prisma, fresh);
+        return [a.remainingSpots, a.byDistance.get(fiveK.id), a.byDistance.get(tenK.id)];
+      };
+
+      // 5K tem 2 vagas, 10K não tem limite, os lotes somam 4.
+      assert.deepEqual(await read(), [4, 2, 4]);
+
+      // Pendente (ainda não paga) já ocupa vaga na vitrine.
+      await register(await createUser(), event.id, fiveK.id);
+      assert.deepEqual(await read(), [3, 1, 3]);
+      await register(await createUser(), event.id, fiveK.id);
+      assert.deepEqual(await read(), [2, 0, 2]);
+      await assert.rejects(register(await createUser(), event.id, fiveK.id));
+
+      await register(await createUser(), event.id, tenK.id);
+      await register(await createUser(), event.id, tenK.id);
+      assert.deepEqual(await read(), [0, 0, 0]);
+      await assert.rejects(register(await createUser(), event.id, tenK.id));
     },
   ],
 ];

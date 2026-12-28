@@ -8,6 +8,10 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
+  EventAvailability,
+  loadEventAvailability,
+} from '../reservations/availability';
+import {
   EventsCalendarQueryDto,
   EventsNearbyQueryDto,
   EventsQueryDto,
@@ -163,7 +167,8 @@ export class EventsService {
       }),
       this.listConfirmedAthletes(event.id),
     ]);
-    return this.toDetail(event, confirmedCount, confirmedAthletes);
+    const availability = await loadEventAvailability(this.prisma, event);
+    return this.toDetail(event, confirmedCount, confirmedAthletes, availability);
   }
 
   async route(id: string) {
@@ -310,13 +315,10 @@ export class EventsService {
     event: EventWithDistances,
     confirmedCount: number,
     confirmedAthletes: Array<{ name: string; avatarUrl: string | null }>,
+    availability: EventAvailability,
   ) {
-    const totalVacancies = event.distances.reduce<number | null>((acc, distance) => {
-      if (distance.totalVacancies == null) return acc;
-      return (acc ?? 0) + distance.totalVacancies;
-    }, null);
-    const remainingSpots =
-      totalVacancies == null ? null : Math.max(totalVacancies - confirmedCount, 0);
+    // Mesma conta da compra: pendentes no prazo ocupam vaga.
+    const remainingSpots = availability.remainingSpots;
     const checkoutToken =
       event.status !== EventStatus.CANCELLED &&
       event.checkout?.active &&
@@ -340,7 +342,10 @@ export class EventsService {
       acceptPix: event.acceptPix,
       acceptCard: event.acceptCard,
       acceptBoleto: event.acceptBoleto,
-      distances: event.distances.map((distance) => this.toDistanceDto(distance)),
+      distances: event.distances.map((distance) => ({
+        ...this.toDistanceDto(distance),
+        remainingSpots: availability.byDistance.get(distance.id) ?? null,
+      })),
       route: this.toRouteDto(event),
       confirmedCount,
       confirmedAthletes,
