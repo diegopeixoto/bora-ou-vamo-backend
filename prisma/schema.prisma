@@ -434,6 +434,10 @@ model Registration {
   checkedInAt        DateTime?
   paidAt             DateTime?
   cancelledAt        DateTime?
+  /// Prazo da reserva da vaga enquanto a inscrição está PENDING_PAYMENT.
+  expiresAt          DateTime?
+  /// Preenchido quando a inscrição foi cancelada por falta de pagamento no prazo.
+  expiredAt          DateTime?
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
 
@@ -448,6 +452,9 @@ model Registration {
   @@index([eventId, checkedInAt])
   @@index([eventId, createdAt])
   @@index([eventId, bib])
+  @@index([status, expiresAt])
+  @@index([distanceId, status])
+  @@index([lotId, status])
 }
 
 model Payment {

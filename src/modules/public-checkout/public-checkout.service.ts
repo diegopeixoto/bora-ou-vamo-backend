@@ -27,6 +27,10 @@ import {
 } from '../organizer/checkout/checkout-config';
 import { PaymentsService } from '../payments/payments.service';
 import {
+  ReservationService,
+  VacancyUnavailableError,
+} from '../reservations/reservation.service';
+import {
   PublicCheckoutPurchaseRequestDto,
   PublicCheckoutQuoteRequestDto,
 } from './dto/public-checkout.dto';
@@ -85,6 +89,7 @@ export class PublicCheckoutService {
     private readonly prisma: PrismaService,
     private readonly payments: PaymentsService,
     private readonly config: ConfigService,
+    private readonly reservations: ReservationService,
   ) {}
 
   async getByToken(token: string) {
@@ -174,7 +179,6 @@ export class PublicCheckoutService {
     }
 
     const user = await this.findOrCreateGuestBuyer(buyer);
-    await this.assertPurchaseLimits(ctx, user.id, buyer.cpf, dto.distanceId);
 
     const extras = ctx.config.extras
       .filter((extra) => extra.enabled && extraIds.includes(extra.id))
@@ -184,12 +188,10 @@ export class PublicCheckoutService {
         priceCents: extra.priceCents,
       }));
 
-    const currentLot =
-      ctx.event.lots.find((lot) => lot.status === LotStatus.ACTIVE) ?? null;
-
     const registration = await this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "Event" WHERE id = ${ctx.event.id} FOR UPDATE`;
-      await this.assertVacanciesInTx(tx, ctx);
+      // Com o evento travado, duplicidade, limite do percurso e lote são
+      // decididos sem concorrência com outras compras do mesmo evento.
+      await this.reservations.lockEvent(tx, ctx.event.id);
 
       const candidates = await tx.registration.findMany({
         where: {
@@ -223,13 +225,27 @@ export class PublicCheckoutService {
         });
       }
 
-      return tx.registration.create({
+      let lotId: string | null;
+      try {
+        ({ lotId } = await this.reservations.claimVacancy(tx, {
+          eventId: ctx.event.id,
+          distanceId: dto.distanceId,
+        }));
+      } catch (error) {
+        if (error instanceof VacancyUnavailableError) {
+          this.fail('PRODUCT_UNAVAILABLE', error.message, HttpStatus.NOT_FOUND);
+        }
+        throw error;
+      }
+
+      const created = await tx.registration.create({
         data: {
           userId: user.id,
           eventId: ctx.event.id,
           distanceId: dto.distanceId,
-          lotId: currentLot?.id,
+          lotId,
           status: RegistrationStatus.PENDING_PAYMENT,
+          expiresAt: this.reservations.holdExpiresAt(dto.method),
           qrCode: `BV-${randomBytes(4).toString('hex').toUpperCase()}`,
           pricePaidCents: 0,
           emergencyName: dto.emergencyName?.trim() || null,
@@ -250,6 +266,8 @@ export class PublicCheckoutService {
           kitInfo: `A retirada do kit do ${ctx.event.title} acontece nos dias anteriores à prova, das 10h às 20h.`,
         },
       });
+      await this.reservations.syncLots(tx, ctx.event.id);
+      return created;
     });
 
     const guestUser: AuthenticatedUser = {
@@ -268,6 +286,14 @@ export class PublicCheckoutService {
         extraIds,
       },
       idempotencyKey.trim(),
+    );
+
+    // Quem retoma uma inscrição pendente trocando o meio de pagamento ganha
+    // o prazo do novo meio (boleto segura a vaga por mais tempo que Pix).
+    await this.reservations.extendHoldForPayment(
+      this.prisma,
+      registration.id,
+      dto.method,
     );
 
     const stored = await this.prisma.payment.findUniqueOrThrow({
@@ -369,6 +395,10 @@ export class PublicCheckoutService {
       this.fail('REGISTRATION_CLOSED', 'Inscrições encerradas', HttpStatus.NOT_FOUND);
     }
     if (event.distances.length === 0) {
+      this.fail('PRODUCT_UNAVAILABLE', 'Produto indisponível', HttpStatus.NOT_FOUND);
+    }
+    if (event.lots.length > 0 && !activeLot) {
+      // Evento com lotes só vende enquanto houver um lote aberto.
       this.fail('PRODUCT_UNAVAILABLE', 'Produto indisponível', HttpStatus.NOT_FOUND);
     }
     if (!event.acceptPix && !event.acceptCard && !event.acceptBoleto) {
@@ -515,58 +545,6 @@ export class PublicCheckoutService {
         },
       },
     });
-  }
-
-  private async assertPurchaseLimits(
-    ctx: {
-      event: EventForPublicCheckout;
-    },
-    userId: string,
-    cpf: string,
-    distanceId: string,
-  ) {
-    const distance = ctx.event.distances.find((item) => item.id === distanceId);
-    if (!distance) return;
-
-    if (distance.totalVacancies != null) {
-      const taken = await this.prisma.registration.count({
-        where: {
-          distanceId,
-          status: {
-            in: [RegistrationStatus.PENDING_PAYMENT, RegistrationStatus.CONFIRMED],
-          },
-        },
-      });
-      if (taken >= distance.totalVacancies) {
-        this.fail('PRODUCT_UNAVAILABLE', 'Produto indisponível', HttpStatus.NOT_FOUND);
-      }
-    }
-
-    void userId;
-    void cpf;
-  }
-
-  private async assertVacanciesInTx(
-    tx: Prisma.TransactionClient,
-    ctx: { event: EventForPublicCheckout },
-  ) {
-    const totalVacancies = ctx.event.distances.reduce<number | null>((acc, distance) => {
-      if (distance.totalVacancies == null) return acc;
-      return (acc ?? 0) + distance.totalVacancies;
-    }, null);
-    if (totalVacancies == null) return;
-
-    const taken = await tx.registration.count({
-      where: {
-        eventId: ctx.event.id,
-        status: {
-          in: [RegistrationStatus.PENDING_PAYMENT, RegistrationStatus.CONFIRMED],
-        },
-      },
-    });
-    if (taken >= totalVacancies) {
-      this.fail('PRODUCT_UNAVAILABLE', 'Produto indisponível', HttpStatus.NOT_FOUND);
-    }
   }
 
   private async listConfirmedAthletes(eventId: string) {
