@@ -38,6 +38,7 @@
     "collectCoverageFrom": [
       "**/*.ts",
       "!**/*.spec.ts",
+      "!testing/**",
       "!main.ts"
     ],
     "coverageDirectory": "../coverage",
