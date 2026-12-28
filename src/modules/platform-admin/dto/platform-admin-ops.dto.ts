@@ -55,6 +55,23 @@ export class ListEventsQueryDto extends PaginationQueryDto {
   q?: string;
 }
 
+/**
+ * Query das listagens de inscrições, repasses, disputas e suporte.
+ * Precisa ser uma classe: com um tipo de interseção o ValidationPipe não
+ * converte `page`/`limit` e o Prisma recusa `take` como string.
+ */
+export class OpsListQueryDto extends PaginationQueryDto {
+  @ApiPropertyOptional({ example: 'OPEN' })
+  @IsOptional()
+  @IsString()
+  status?: string;
+
+  @ApiPropertyOptional({ example: 'night run' })
+  @IsOptional()
+  @IsString()
+  q?: string;
+}
+
 export class FinanceQueryDto extends PaginationQueryDto {
   @ApiProperty({ enum: FinanceGroupBy })
   @IsEnum(FinanceGroupBy)
