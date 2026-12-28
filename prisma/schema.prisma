@@ -100,6 +100,24 @@ enum PayoutStatus {
   BLOCKED
 }
 
+enum RefundStatus {
+  /// Aguardando envio ao gateway (ou nova tentativa)
+  PENDING
+  /// Aceito pelo gateway, aguardando confirmação por webhook
+  PROCESSING
+  SUCCEEDED
+  /// Esgotou as tentativas ou o gateway recusou — precisa de ação do admin
+  FAILED
+}
+
+enum RefundReason {
+  EVENT_CANCELLED
+  ATHLETE_REQUEST
+  ADMIN_REQUEST
+  /// Estorno feito direto no painel do gateway e recebido por webhook
+  GATEWAY
+}
+
 enum DisputeStatus {
   OPEN
   IN_REVIEW
@@ -474,9 +492,40 @@ model Payment {
 
   registration Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
   coupon       Coupon?      @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  refunds      PaymentRefund[]
 
   @@index([status])
   @@index([gatewayPaymentId])
+}
+
+/// Estorno de um pagamento. No máximo um por pagamento; a chamada ao gateway
+/// é feita fora da transação e reprocessada pelo scheduler.
+model PaymentRefund {
+  id                String       @id @default(uuid())
+  paymentId         String
+  /// Valor devolvido ao atleta (centavos)
+  amountCents       Int
+  /// Taxa de serviço retida (não devolvida) quando quem cancela é o atleta
+  retainedFeeCents  Int          @default(0)
+  reason            RefundReason
+  status            RefundStatus @default(PENDING)
+  note              String?
+  requestedByUserId String?
+  gatewayProvider   String?
+  gatewayRefundId   String?
+  /// Chave enviada ao gateway: a mesma em toda nova tentativa
+  idempotencyKey    String       @unique
+  attempts          Int          @default(0)
+  nextAttemptAt     DateTime?
+  lastError         String?
+  processedAt       DateTime?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId])
+  @@index([status, nextAttemptAt])
 }
 
 model Coupon {
@@ -564,6 +613,11 @@ model EventPayout {
   grossCents     Int
   feesCents      Int
   netCents       Int
+  /// Total devolvido a atletas neste evento (informativo; já fora do bruto)
+  refundedCents  Int          @default(0)
+  /// Quantidade de pagamentos confirmados que compõem o bruto
+  paidCount      Int          @default(0)
+  calculatedAt   DateTime?
   status         PayoutStatus @default(SCHEDULED)
   scheduledFor   DateTime?
   paidAt         DateTime?
