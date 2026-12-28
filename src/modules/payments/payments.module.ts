@@ -3,13 +3,14 @@ import { ConfigService } from '@nestjs/config';
 import { AuthModule } from '../auth/auth.module';
 import { EmailModule } from '../email/email.module';
 import { PaymentFeesModule } from '../payment-fees/payment-fees.module';
-import { PagarmeGateway } from './gateway/pagarme.gateway';
+import { buildPaymentGatewayRegistry } from './gateway/gateway.factory';
 import {
   PAYMENT_GATEWAY,
+  PAYMENT_GATEWAYS,
   PAYMENT_REFUND_EVENT_HANDLER,
   PaymentGateway,
+  PaymentGatewayRegistry,
 } from './gateway/payment-gateway';
-import { SandboxGateway } from './gateway/sandbox.gateway';
 import { PaymentsController } from './payments.controller';
 import { PaymentsService } from './payments.service';
 import { RefundsModule } from './refunds/refunds.module';
@@ -25,34 +26,23 @@ import { RefundsService } from './refunds/refunds.service';
   controllers: [PaymentsController],
   providers: [
     {
-      provide: PAYMENT_GATEWAY,
+      provide: PAYMENT_GATEWAYS,
       inject: [ConfigService],
-      useFactory: (config: ConfigService): PaymentGateway => {
-        if (config.get<string>('PAYMENT_PROVIDER') === 'pagarme') {
-          return new PagarmeGateway({
-            secretKey: config.getOrThrow<string>('PAGARME_SECRET_KEY'),
-            publicKey: config.get<string>('PAGARME_PUBLIC_KEY') || null,
-            webhookUser: config.getOrThrow<string>('PAGARME_WEBHOOK_USER'),
-            webhookPassword: config.getOrThrow<string>(
-              'PAGARME_WEBHOOK_PASSWORD',
-            ),
-            baseUrl: config.get<string>('PAGARME_BASE_URL') || undefined,
-            statementDescriptor:
-              config.get<string>('PAGARME_STATEMENT_DESCRIPTOR') ||
-              'BORAOUVAMO',
-          });
-        }
-        // Sandbox nunca cobra de verdade; em produção ele recusa criar
-        // cobrança em vez de entregar um Pix fictício ao atleta.
-        return new SandboxGateway(
-          config.get<string>('NODE_ENV') !== 'production',
-        );
-      },
+      useFactory: (config: ConfigService): PaymentGatewayRegistry =>
+        buildPaymentGatewayRegistry((key) => config.get<string>(key)),
+    },
+    {
+      // Compatibilidade: gateway padrão (o do Pix). Código novo deve usar o
+      // registro, que escolhe por meio de pagamento ou por provedor.
+      provide: PAYMENT_GATEWAY,
+      inject: [PAYMENT_GATEWAYS],
+      useFactory: (registry: PaymentGatewayRegistry): PaymentGateway =>
+        registry.forMethod('pix'),
     },
     // Webhooks de estorno do gateway são tratados pelo RefundsService.
     { provide: PAYMENT_REFUND_EVENT_HANDLER, useExisting: RefundsService },
     PaymentsService,
   ],
-  exports: [PaymentsService, PAYMENT_GATEWAY],
+  exports: [PaymentsService, PAYMENT_GATEWAY, PAYMENT_GATEWAYS],
 })
 export class PaymentsModule {}

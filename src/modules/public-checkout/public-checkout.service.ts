@@ -303,6 +303,8 @@ export class PublicCheckoutService {
         },
         card: {
           token: dto.cardToken,
+          paymentMethodId: dto.cardPaymentMethodId,
+          issuerId: dto.cardIssuerId,
           installments: dto.installments,
           billingAddress: dto.billingAddress,
         },

@@ -156,6 +156,22 @@ export class PublicCheckoutPurchaseRequestDto {
   @MaxLength(200)
   cardToken?: string;
 
+  @ApiPropertyOptional({
+    example: 'visa',
+    description:
+      'Bandeira do cartão no gateway (obrigatória quando payment.cardProvider é "mercadopago")',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  cardPaymentMethodId?: string;
+
+  @ApiPropertyOptional({ description: 'Emissor do cartão no gateway' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  cardIssuerId?: string;
+
   @ApiPropertyOptional({ example: 1 })
   @IsOptional()
   @Type(() => Number)

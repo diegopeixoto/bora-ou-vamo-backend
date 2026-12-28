@@ -18,6 +18,14 @@ export default () => ({
       ? process.env.SWAGGER_ENABLED === 'true'
       : process.env.NODE_ENV !== 'production',
   PAYMENT_PROVIDER: (process.env.PAYMENT_PROVIDER ?? '').trim() || 'sandbox',
+  PAYMENT_PROVIDER_PIX: (process.env.PAYMENT_PROVIDER_PIX ?? '').trim(),
+  PAYMENT_PROVIDER_CARD: (process.env.PAYMENT_PROVIDER_CARD ?? '').trim(),
+  MERCADOPAGO_ACCESS_TOKEN: process.env.MERCADOPAGO_ACCESS_TOKEN ?? '',
+  MERCADOPAGO_PUBLIC_KEY: process.env.MERCADOPAGO_PUBLIC_KEY ?? '',
+  MERCADOPAGO_WEBHOOK_SECRET: process.env.MERCADOPAGO_WEBHOOK_SECRET ?? '',
+  MERCADOPAGO_BASE_URL: process.env.MERCADOPAGO_BASE_URL ?? '',
+  MERCADOPAGO_STATEMENT_DESCRIPTOR:
+    process.env.MERCADOPAGO_STATEMENT_DESCRIPTOR ?? '',
   PAGARME_SECRET_KEY: process.env.PAGARME_SECRET_KEY ?? '',
   PAGARME_PUBLIC_KEY: process.env.PAGARME_PUBLIC_KEY ?? '',
   // Só para testes locais contra um servidor falso; vazio = API oficial.

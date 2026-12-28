@@ -1,16 +1,42 @@
-# Pagamentos (Pagar.me)
+# Pagamentos (Pagar.me e Mercado Pago)
 
-O backend fala com o gateway por uma porta única, `PaymentGateway`
-(`src/modules/payments/gateway/payment-gateway.ts`). Há duas implementações,
-escolhidas por `PAYMENT_PROVIDER`:
+O backend fala com os gateways por uma porta única, `PaymentGateway`
+(`src/modules/payments/gateway/payment-gateway.ts`). Há três implementações:
 
 | Valor | Uso | Comportamento |
 |-------|-----|---------------|
 | `sandbox` (padrão) | Desenvolvimento e QA | Não cobra. Gera um Pix fictício e fica pendente até `POST /payments/webhooks/sandbox` com `{ paymentId, status }`. Em produção recusa criar cobrança (503). |
 | `pagarme` | Homologação e produção | Cria o pedido na API v5 do Pagar.me. Pix e cartão de crédito. |
+| `mercadopago` | Homologação e produção | Cria o pedido na API de Orders do Mercado Pago (Checkout Transparente). Só cartão de crédito. |
 
-Boleto ainda não está ligado ao Pagar.me: com `PAYMENT_PROVIDER=pagarme` o
+Boleto ainda não está ligado a nenhum gateway real: fora do sandbox o
 checkout recusa boleto.
+
+## Provedor por meio de pagamento
+
+`PAYMENT_PROVIDER` é o provedor padrão de todos os meios.
+`PAYMENT_PROVIDER_PIX` e `PAYMENT_PROVIDER_CARD` são opcionais e trocam o
+provedor de um meio. Para deixar o Pix no Pagar.me e o cartão no Mercado
+Pago:
+
+```
+PAYMENT_PROVIDER=pagarme
+PAYMENT_PROVIDER_CARD=mercadopago
+```
+
+Voltar o cartão para o Pagar.me é apagar `PAYMENT_PROVIDER_CARD` e reiniciar
+a API. O `PaymentGatewayRegistry` guarda todos os gateways com credenciais
+no ambiente, não só os que cobram hoje:
+
+- o checkout escolhe o gateway pelo meio de pagamento e grava quem cobrou em
+  `Payment.gatewayProvider`;
+- webhook e estorno escolhem pelo provedor que fez a cobrança, então um
+  pagamento antigo continua sendo confirmado e estornado no provedor de
+  origem depois que o meio troca de provedor (mantenha as credenciais dele
+  no ambiente);
+- a taxa cobrada do comprador e o prazo de repasse saem da tabela
+  `PaymentFeeRule` do provedor que cobra aquele meio
+  (`/admin/taxas-pagamento`).
 
 ## Configuração
 
@@ -35,6 +61,58 @@ No painel do Pagar.me:
    `charge.partial_canceled`.
 2. Se o painel exigir, cadastre o domínio do site em que o cartão é
    tokenizado.
+
+## Mercado Pago (cartão)
+
+| Variável | Descrição |
+|----------|-----------|
+| `MERCADOPAGO_ACCESS_TOKEN` | Access Token da aplicação. Só no backend. |
+| `MERCADOPAGO_PUBLIC_KEY` | Public Key. O backend entrega ao site em `GET /checkouts/:token` (`payment.cardPublicKey`, com `payment.cardProvider = "mercadopago"`). |
+| `MERCADOPAGO_WEBHOOK_SECRET` | Assinatura secreta do webhook, gerada no painel. |
+| `MERCADOPAGO_STATEMENT_DESCRIPTOR` | Nome na fatura, até 13 caracteres. Vazio usa o do Pagar.me. |
+
+Com `PAYMENT_PROVIDER_CARD=mercadopago` a API não sobe se faltar alguma das
+três primeiras. O Mercado Pago não pode ser o provedor do Pix.
+
+No painel do Mercado Pago Developers (Suas integrações > aplicação):
+
+1. Em Credenciais, copie a Public Key e o Access Token (de teste para
+   homologar, de produção para cobrar).
+2. Em Webhooks > Configurar notificações, cadastre
+   `https://<api>/api/v1/payments/webhooks/mercadopago`, marque o evento de
+   Order (Mercado Pago) e copie a assinatura secreta gerada.
+
+Como funciona:
+
+- O site carrega o MercadoPago.js (`https://sdk.mercadopago.com/js/v2`),
+  descobre a bandeira pelo BIN e troca os dados do cartão por um token. A
+  compra envia `cardToken` e `cardPaymentMethodId` (a bandeira, obrigatória).
+- O backend cria o pedido em `POST /v1/orders`, em modo automático, com o
+  `Payment.id` como `external_reference` e como `X-Idempotency-Key`.
+- Pedido `processed` confirma a inscrição na hora. `action_required` ou em
+  análise fica pendente e o webhook conclui. Cartão recusado (HTTP 402)
+  responde `PAYMENT_DECLINED` com o motivo em `Payment.failureReason`.
+- O webhook é autenticado pelo header `x-signature` (`ts=...,v1=...`):
+  HMAC-SHA256 da assinatura secreta sobre
+  `id:<data.id>;request-id:<x-request-id>;ts:<ts>;`. Como no Pagar.me, o
+  corpo é só um gatilho e o estado aplicado vem de `GET /v1/orders/:id`.
+- Estorno: `POST /v1/orders/:id/refund`, corpo vazio para o total ou a
+  transação com o valor para o parcial. `Payment.gatewayPaymentId` guarda o
+  pedido (`ORD...`) e `Payment.gatewayChargeId` a transação (`PAY...`).
+- O parcelamento respeita `Event.maxCardInstallments`. Os juros do
+  parcelamento seguem a configuração da conta no Mercado Pago.
+
+Ainda não validado com credenciais reais: o adaptador foi testado contra um
+servidor falso (`MERCADOPAGO_BASE_URL`). No primeiro teste com a conta,
+confirme o formato do 402 de cartão recusado e o evento de estorno no
+webhook.
+
+### InfinitePay
+
+Avaliada em dez/2026 e deixada de fora. O Checkout Integrado da InfinitePay
+só gera link de pagamento redirecionado: não tem tokenização nem cobrança de
+cartão por API, não estorna por API (só pelo app), não tem ambiente de teste
+e o webhook não é assinado.
 
 ## Fluxo
 

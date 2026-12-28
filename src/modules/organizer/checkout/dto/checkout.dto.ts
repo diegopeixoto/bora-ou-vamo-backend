@@ -180,10 +180,12 @@ export class PublicCheckoutDto {
 
   @ApiProperty({
     description:
-      'Gateway em uso e chave pública para tokenizar o cartão no navegador',
+      'Gateway do Pix, gateway do cartão e chave pública para tokenizar o cartão no navegador',
   })
   payment!: {
     provider: string;
+    /** Provedor que cobra o cartão; define como o navegador tokeniza. */
+    cardProvider: string;
     cardPublicKey: string | null;
     boletoAvailable: boolean;
   };

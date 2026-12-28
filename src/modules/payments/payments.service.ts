@@ -33,9 +33,10 @@ import { ReservationService } from '../reservations/reservation.service';
 import {
   GatewayCharge,
   GatewayChargeStatus,
-  PAYMENT_GATEWAY,
+  PAYMENT_GATEWAYS,
   PAYMENT_REFUND_EVENT_HANDLER,
   PaymentGateway,
+  PaymentGatewayRegistry,
   PaymentGatewayError,
   PaymentRefundEventHandler,
   WebhookRequest,
@@ -57,6 +58,9 @@ export interface CheckoutGatewayContext {
     token?: string;
     installments?: number;
     billingAddress?: CheckoutBillingAddress;
+    /** Bandeira no gateway do cartão (exigida pelo Mercado Pago). */
+    paymentMethodId?: string;
+    issuerId?: string;
   };
 }
 
@@ -77,7 +81,8 @@ export class PaymentsService {
     private readonly emailService: EmailService,
     private readonly authService: AuthService,
     private readonly reservations: ReservationService,
-    @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
+    @Inject(PAYMENT_GATEWAYS)
+    private readonly gateways: PaymentGatewayRegistry,
     private readonly paymentFees: PaymentFeesService,
     @Optional()
     @Inject(PAYMENT_REFUND_EVENT_HANDLER)
@@ -228,7 +233,8 @@ export class PaymentsService {
 
     this.assertMethodAccepted(registration.event, dto.method);
 
-    const real = this.gateway.provider !== 'sandbox';
+    const gateway = this.gatewayFor(dto.method);
+    const real = gateway.provider !== 'sandbox';
     if (real && dto.method === PaymentMethod.BOLETO) {
       throw new BadRequestException(
         'Boleto ainda não está disponível. Pague com Pix ou cartão.',
@@ -237,7 +243,12 @@ export class PaymentsService {
 
     const card =
       dto.method === PaymentMethod.CARD
-        ? this.resolveCard(dto, context, registration.event.maxCardInstallments, real)
+        ? this.resolveCard(
+            dto,
+            context,
+            registration.event.maxCardInstallments,
+            gateway.provider,
+          )
         : null;
     const customer = this.resolveCustomer(registration, context, real);
 
@@ -257,7 +268,7 @@ export class PaymentsService {
           amountCents: quote.totalCents,
           feeCents: quote.feeCents,
           discountCents: quote.discountCents,
-          gatewayProvider: this.gateway.provider,
+          gatewayProvider: gateway.provider,
           idempotencyKey: idempotencyKey.trim(),
           installments:
             dto.method === PaymentMethod.CARD
@@ -279,7 +290,7 @@ export class PaymentsService {
 
     let charge: GatewayCharge;
     try {
-      charge = await this.gateway.createCharge({
+      charge = await gateway.createCharge({
         paymentId: payment.id,
         registrationId: registration.id,
         amountCents: quote.totalCents,
@@ -345,10 +356,13 @@ export class PaymentsService {
 
   /** Dados públicos que o front precisa para pagar (ex.: tokenizar cartão). */
   gatewayPublicInfo() {
+    const card = this.gateways.forMethod('credit_card');
     return {
-      provider: this.gateway.provider,
-      cardPublicKey: this.gateway.publicKey,
-      boletoAvailable: this.gateway.provider === 'sandbox',
+      // Provedor do Pix (o padrão) e o do cartão, que pode ser outro.
+      provider: this.gateways.forMethod('pix').provider,
+      cardProvider: card.provider,
+      cardPublicKey: card.publicKey,
+      boletoAvailable: this.gateways.sandboxOnly,
     };
   }
 
@@ -371,9 +385,13 @@ export class PaymentsService {
     rawBody: Buffer | undefined,
     signature: string | undefined,
     headers: Record<string, string | string[] | undefined> = {},
+    query: Record<string, unknown> = {},
   ) {
-    if (provider !== 'sandbox' && provider === this.gateway.provider) {
-      return this.gatewayWebhook({ headers, body, rawBody });
+    // Cada provedor real autentica e interpreta o próprio webhook, mesmo
+    // que hoje não cobre nenhum meio (pagamentos antigos ainda avisam).
+    const gateway = provider !== 'sandbox' ? this.gateways.byProvider(provider) : null;
+    if (gateway) {
+      return this.gatewayWebhook(gateway, { headers, body, rawBody, query });
     }
 
     this.verifyWebhookAuthenticity(provider, rawBody, signature);
@@ -423,8 +441,11 @@ export class PaymentsService {
    * que vale é o que o gateway devolve quando consultamos o pedido com a
    * nossa chave secreta.
    */
-  private async gatewayWebhook(request: WebhookRequest) {
-    const event = this.gateway.parseWebhook(request);
+  private async gatewayWebhook(
+    gateway: PaymentGateway,
+    request: WebhookRequest,
+  ) {
+    const event = gateway.parseWebhook(request);
 
     if (event.kind === 'ignored') {
       return { success: true };
@@ -447,22 +468,29 @@ export class PaymentsService {
       return { success: true };
     }
 
-    await this.syncWithGateway(event.gatewayPaymentId);
+    await this.syncWithGateway(event.gatewayPaymentId, gateway.provider);
     return { success: true };
   }
 
   /** Consulta o pedido no gateway e aplica o estado no pagamento local. */
-  async syncWithGateway(gatewayPaymentId: string) {
+  async syncWithGateway(gatewayPaymentId: string, provider: string) {
+    const gateway = this.gateways.byProvider(provider);
+    if (!gateway) {
+      throw new ServiceUnavailableException(
+        `Gateway "${provider}" não está configurado`,
+      );
+    }
     let charge: GatewayCharge;
     try {
-      charge = await this.gateway.getCharge(gatewayPaymentId);
+      charge = await gateway.getCharge(gatewayPaymentId);
     } catch (error) {
       throw this.toHttpError(error);
     }
 
     const payment = await this.prisma.payment.findFirst({
       where: {
-        gatewayProvider: this.gateway.provider,
+        // Um provedor nunca confirma a cobrança criada em outro.
+        gatewayProvider: gateway.provider,
         OR: [
           { gatewayPaymentId: charge.gatewayPaymentId },
           // O webhook pode chegar antes de gravarmos o id do pedido.
@@ -612,8 +640,9 @@ export class PaymentsService {
     dto: CheckoutRequestDto,
     context: CheckoutGatewayContext,
     maxInstallments: number,
-    real: boolean,
+    provider: string,
   ) {
+    const real = provider !== 'sandbox';
     const installments = context.card?.installments ?? dto.installments ?? 1;
     if (
       !Number.isInteger(installments) ||
@@ -638,10 +667,20 @@ export class PaymentsService {
     if (!billingAddress) {
       throw new BadRequestException('Informe o endereço de cobrança do cartão');
     }
+    const paymentMethodId = (
+      context.card?.paymentMethodId ?? dto.cardPaymentMethodId
+    )?.trim();
+    const issuerId = (context.card?.issuerId ?? dto.cardIssuerId)?.trim();
+    if (provider === 'mercadopago' && !paymentMethodId) {
+      // O Mercado Pago só aceita o token junto com a bandeira do cartão.
+      throw new BadRequestException('Bandeira do cartão não identificada');
+    }
     return {
       token: token.trim(),
       installments,
       billingAddress: this.toGatewayAddress(billingAddress),
+      ...(paymentMethodId ? { paymentMethodId } : {}),
+      ...(issuerId ? { issuerId } : {}),
     };
   }
 
@@ -723,6 +762,13 @@ export class PaymentsService {
     }
 
     return { name, email, document, phone };
+  }
+
+  /** Gateway que cobra o meio; boleto segue o provedor padrão (o do Pix). */
+  private gatewayFor(method: PaymentMethod): PaymentGateway {
+    return this.gateways.forMethod(
+      method === PaymentMethod.CARD ? 'credit_card' : 'pix',
+    );
   }
 
   private toHttpError(error: unknown) {
@@ -1012,7 +1058,8 @@ export class PaymentsService {
     // conforme a tabela do provedor configurada no admin (PaymentFeeRule).
     const baseCents = Math.max(inscriptionCents - discountCents, 0) + extrasCents;
     const feeCents = await this.paymentFees.buyerFeeCents({
-      provider: this.gateway.provider,
+      // Taxa do provedor que vai cobrar este meio, não a do padrão.
+      provider: this.gatewayFor(method).provider,
       method,
       installments,
       baseCents,

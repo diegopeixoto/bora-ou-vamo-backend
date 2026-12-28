@@ -33,6 +33,7 @@ import {
   GatewayCharge,
   PaymentGateway,
   PaymentGatewayError,
+  PaymentGatewayRegistry,
   PaymentRefundEventHandler,
 } from './gateway/payment-gateway';
 import { SandboxGateway } from './gateway/sandbox.gateway';
@@ -105,14 +106,20 @@ describe('PaymentsService', () => {
     config: Record<string, unknown> = {},
     gateway: PaymentGateway = new SandboxGateway(true),
     refundHandler?: PaymentRefundEventHandler,
+    cardGateway: PaymentGateway = gateway,
   ) {
+    // Um gateway para todos os meios, salvo quando o teste separa o cartão.
+    const gateways = new PaymentGatewayRegistry(
+      cardGateway === gateway ? [gateway] : [gateway, cardGateway],
+      { pix: gateway.provider, credit_card: cardGateway.provider },
+    );
     return new PaymentsService(
       asPrismaService(prisma),
       createConfigMock(config),
       emailService as unknown as EmailService,
       authService as unknown as AuthService,
       new ReservationService(asPrismaService(prisma), createConfigMock()),
-      gateway,
+      gateways,
       paymentFees as unknown as PaymentFeesService,
       refundHandler,
     );
@@ -698,6 +705,147 @@ describe('PaymentsService', () => {
         });
       });
 
+      describe('cartão em outro provedor (Mercado Pago)', () => {
+        function mercadoPago() {
+          return { ...fakeGateway(), provider: 'mercadopago', publicKey: 'APP_USR-pk' };
+        }
+
+        it('cobra o cartão no provedor do cartão e grava quem cobrou', async () => {
+          mockRegistration();
+          prisma.payment.updateMany.mockResolvedValue({ count: 1 });
+          const feeSpy = jest.spyOn(paymentFees, 'buyerFeeCents');
+          const pagarme = fakeGateway();
+          const mp = mercadoPago();
+          mp.createCharge.mockResolvedValue(
+            gatewayCharge({
+              gatewayPaymentId: 'ORD1',
+              gatewayChargeId: 'PAY1',
+              status: 'paid',
+              amountCents: 99999,
+            }),
+          );
+
+          await build({}, pagarme, undefined, mp).checkout(
+            athlete,
+            { ...cardDto, cardPaymentMethodId: 'visa', cardIssuerId: '25' },
+            'chave-1',
+            buyer,
+          );
+
+          expect(pagarme.createCharge).not.toHaveBeenCalled();
+          expect(mp.createCharge).toHaveBeenCalledWith(
+            expect.objectContaining({
+              method: 'credit_card',
+              card: expect.objectContaining({
+                token: 'token_abc',
+                installments: 3,
+                paymentMethodId: 'visa',
+                issuerId: '25',
+              }),
+            }),
+          );
+          expect(prisma.payment.create).toHaveBeenCalledWith(
+            expect.objectContaining({
+              data: expect.objectContaining({ gatewayProvider: 'mercadopago' }),
+            }),
+          );
+          // A taxa do comprador sai da tabela de quem cobra o cartão.
+          expect(feeSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+              provider: 'mercadopago',
+              method: PaymentMethod.CARD,
+            }),
+          );
+          feeSpy.mockRestore();
+        });
+
+        it('recusa cartão sem a bandeira, que o Mercado Pago exige', async () => {
+          mockRegistration();
+          const mp = mercadoPago();
+
+          await expect(
+            build({}, fakeGateway(), undefined, mp).checkout(
+              athlete,
+              cardDto,
+              'chave-1',
+              buyer,
+            ),
+          ).rejects.toThrow('Bandeira do cartão não identificada');
+          expect(mp.createCharge).not.toHaveBeenCalled();
+        });
+
+        it('mantém o Pix no provedor padrão', async () => {
+          mockRegistration();
+          const feeSpy = jest.spyOn(paymentFees, 'buyerFeeCents');
+          const pagarme = fakeGateway();
+          const mp = mercadoPago();
+
+          await build({}, pagarme, undefined, mp).checkout(
+            athlete,
+            dto,
+            'chave-1',
+            buyer,
+          );
+
+          expect(pagarme.createCharge).toHaveBeenCalledWith(
+            expect.objectContaining({ method: 'pix' }),
+          );
+          expect(mp.createCharge).not.toHaveBeenCalled();
+          expect(feeSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ provider: 'pagarme' }),
+          );
+          feeSpy.mockRestore();
+        });
+
+        it('informa ao site o provedor e a chave do cartão', () => {
+          expect(
+            build({}, fakeGateway(), undefined, mercadoPago()).gatewayPublicInfo(),
+          ).toEqual({
+            provider: 'pagarme',
+            cardProvider: 'mercadopago',
+            cardPublicKey: 'APP_USR-pk',
+            boletoAvailable: false,
+          });
+        });
+
+        it('entrega o webhook ao provedor da rota e só confirma cobrança dele', async () => {
+          const pagarme = fakeGateway();
+          const mp = mercadoPago();
+          mp.parseWebhook.mockReturnValue({
+            kind: 'charge',
+            gatewayPaymentId: 'ORD1',
+            type: 'order.processed',
+          });
+          mp.getCharge.mockResolvedValue(
+            gatewayCharge({ gatewayPaymentId: 'ORD1', status: 'paid' }),
+          );
+          prisma.payment.findFirst.mockResolvedValue(null);
+          const query = { 'data.id': 'ORD1', type: 'order' };
+
+          await expect(
+            build({}, pagarme, undefined, mp).webhook(
+              'mercadopago',
+              {},
+              undefined,
+              undefined,
+              { 'x-signature': 'ts=1,v1=ab' },
+              query,
+            ),
+          ).resolves.toEqual({ success: true });
+
+          expect(pagarme.parseWebhook).not.toHaveBeenCalled();
+          expect(mp.parseWebhook).toHaveBeenCalledWith(
+            expect.objectContaining({ query }),
+          );
+          expect(pagarme.getCharge).not.toHaveBeenCalled();
+          expect(prisma.payment.findFirst).toHaveBeenCalledWith(
+            expect.objectContaining({
+              where: expect.objectContaining({ gatewayProvider: 'mercadopago' }),
+            }),
+          );
+        });
+      });
+
       it('responde 402 PAYMENT_DECLINED quando o cartão é recusado, sem confirmar', async () => {
         mockRegistration();
         prisma.payment.updateMany.mockResolvedValue({ count: 1 });
@@ -814,6 +962,7 @@ describe('PaymentsService', () => {
         ).rejects.toThrow('Boleto ainda não está disponível');
         expect(build({}, gateway).gatewayPublicInfo()).toEqual({
           provider: 'pagarme',
+          cardProvider: 'pagarme',
           cardPublicKey: 'pk_test_abc',
           boletoAvailable: false,
         });
@@ -1151,6 +1300,7 @@ describe('PaymentsService', () => {
           headers,
           body: event,
           rawBody: undefined,
+          query: {},
         });
         expect(gateway.getCharge).not.toHaveBeenCalled();
       });
