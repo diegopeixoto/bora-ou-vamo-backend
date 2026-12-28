@@ -12,6 +12,14 @@ type EnvVars = {
   THROTTLE_TTL?: string;
   THROTTLE_LIMIT?: string;
   SWAGGER_ENABLED?: string;
+  PAYMENT_PROVIDER?: string;
+  PAGARME_SECRET_KEY?: string;
+  PAGARME_PUBLIC_KEY?: string;
+  PAGARME_BASE_URL?: string;
+  PAGARME_WEBHOOK_USER?: string;
+  PAGARME_WEBHOOK_PASSWORD?: string;
+  PAGARME_STATEMENT_DESCRIPTOR?: string;
+  PIX_EXPIRES_IN_SECONDS?: string;
   PAYMENT_WEBHOOK_SECRET?: string;
   PAYMENTS_SANDBOX_ENABLED?: string;
   RESEND_API_KEY?: string;
@@ -50,7 +58,35 @@ export function validateEnv(config: Record<string, unknown>): EnvVars {
     );
   }
 
-  if (isProduction && !env.PAYMENT_WEBHOOK_SECRET) {
+  const paymentProvider = (env.PAYMENT_PROVIDER ?? '').trim() || 'sandbox';
+  if (paymentProvider !== 'sandbox' && paymentProvider !== 'pagarme') {
+    throw new Error(
+      `PAYMENT_PROVIDER inválido: "${paymentProvider}". Use "pagarme" ou "sandbox".`,
+    );
+  }
+
+  if (paymentProvider === 'pagarme') {
+    const pagarmeRequired = [
+      'PAGARME_SECRET_KEY',
+      'PAGARME_PUBLIC_KEY',
+      'PAGARME_WEBHOOK_USER',
+      'PAGARME_WEBHOOK_PASSWORD',
+    ] as const;
+    for (const key of pagarmeRequired) {
+      if (!env[key]) {
+        throw new Error(
+          `${key} é obrigatório quando PAYMENT_PROVIDER=pagarme.`,
+        );
+      }
+    }
+    if (isProduction && env.PAGARME_SECRET_KEY?.startsWith('sk_test_')) {
+      throw new Error(
+        'PAGARME_SECRET_KEY é uma chave de teste (sk_test_) — use a chave de produção.',
+      );
+    }
+  } else if (isProduction && !env.PAYMENT_WEBHOOK_SECRET) {
+    // Sem o Pagar.me configurado, mantém a exigência antiga do webhook
+    // genérico assinado por HMAC.
     throw new Error(
       'PAYMENT_WEBHOOK_SECRET é obrigatório em produção para validar a assinatura dos webhooks de pagamento.',
     );
@@ -86,6 +122,15 @@ export function validateEnv(config: Record<string, unknown>): EnvVars {
     THROTTLE_LIMIT: env.THROTTLE_LIMIT ?? '100',
     SWAGGER_ENABLED:
       env.SWAGGER_ENABLED ?? (isProduction ? 'false' : 'true'),
+    PAYMENT_PROVIDER: paymentProvider,
+    PAGARME_SECRET_KEY: env.PAGARME_SECRET_KEY ?? '',
+    PAGARME_PUBLIC_KEY: env.PAGARME_PUBLIC_KEY ?? '',
+    PAGARME_BASE_URL: env.PAGARME_BASE_URL ?? '',
+    PAGARME_WEBHOOK_USER: env.PAGARME_WEBHOOK_USER ?? '',
+    PAGARME_WEBHOOK_PASSWORD: env.PAGARME_WEBHOOK_PASSWORD ?? '',
+    PAGARME_STATEMENT_DESCRIPTOR:
+      env.PAGARME_STATEMENT_DESCRIPTOR ?? 'BORAOUVAMO',
+    PIX_EXPIRES_IN_SECONDS: env.PIX_EXPIRES_IN_SECONDS ?? '900',
     PAYMENT_WEBHOOK_SECRET: env.PAYMENT_WEBHOOK_SECRET ?? '',
     PAYMENTS_SANDBOX_ENABLED: env.PAYMENTS_SANDBOX_ENABLED ?? 'false',
     RESEND_API_KEY: env.RESEND_API_KEY ?? '',

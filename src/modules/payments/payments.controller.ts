@@ -95,9 +95,9 @@ export class PaymentsController {
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @ApiOperation({
     summary:
-      'Webhook do gateway — assinatura HMAC obrigatória (exceto provider "sandbox" fora de produção)',
+      'Webhook do gateway — "pagarme" usa Basic auth e reconsulta o pedido; "sandbox" só fora de produção; demais exigem HMAC',
   })
-  @ApiParam({ name: 'provider', example: 'stripe' })
+  @ApiParam({ name: 'provider', example: 'pagarme' })
   @ApiHeader({
     name: 'X-Webhook-Signature',
     required: false,
@@ -116,6 +116,7 @@ export class PaymentsController {
       body,
       req.rawBody,
       signature,
+      req.headers,
     );
   }
 }

@@ -1,13 +1,61 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { CouponType, PaymentMethod, PaymentStatus } from '@prisma/client';
+import { Type } from 'class-transformer';
 import {
   IsArray,
   IsEnum,
+  IsInt,
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
+  Min,
+  MinLength,
+  ValidateNested,
 } from 'class-validator';
+
+export class CheckoutBillingAddress {
+  @ApiProperty({ example: '40140-110' })
+  @IsString()
+  @MaxLength(9)
+  zipCode!: string;
+
+  @ApiProperty({ example: 'Av. Oceânica' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  street!: string;
+
+  @ApiProperty({ example: '1545' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(20)
+  number!: string;
+
+  @ApiProperty({ example: 'Barra' })
+  @IsString()
+  @MaxLength(80)
+  neighborhood!: string;
+
+  @ApiProperty({ example: 'Salvador' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(80)
+  city!: string;
+
+  @ApiProperty({ example: 'BA' })
+  @IsString()
+  @MinLength(2)
+  @MaxLength(2)
+  state!: string;
+
+  @ApiPropertyOptional({ example: 'Apto 302' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  complement?: string;
+}
 
 export class PaymentQuoteRequestDto {
   @ApiProperty({ format: 'uuid' })
@@ -107,7 +155,22 @@ export class CheckoutRequestDto {
   })
   @IsOptional()
   @IsString()
+  @MaxLength(200)
   cardToken?: string;
+
+  @ApiPropertyOptional({ example: 1, description: 'Parcelas (method=CARD)' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(24)
+  installments?: number;
+
+  @ApiPropertyOptional({ type: CheckoutBillingAddress })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CheckoutBillingAddress)
+  billingAddress?: CheckoutBillingAddress;
 
   @ApiPropertyOptional({
     description: 'ID de cartão salvo (quando method=CARD)',
@@ -148,6 +211,15 @@ export class PaymentStatusDto {
 
   @ApiPropertyOptional({ nullable: true })
   pixPayload!: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  pixExpiresAt!: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  installments!: number | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  failureReason!: string | null;
 
   @ApiPropertyOptional({ nullable: true })
   boletoUrl!: string | null;

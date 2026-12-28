@@ -1,17 +1,23 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { PaymentMethod } from '@prisma/client';
+import { Type } from 'class-transformer';
 import {
   ArrayUnique,
   IsArray,
   IsBoolean,
   IsEmail,
   IsEnum,
+  IsInt,
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
+  Min,
   MinLength,
+  ValidateNested,
 } from 'class-validator';
+import { CheckoutBillingAddress } from '../../payments/dto/payments.dto';
 
 export class PublicCheckoutQuoteRequestDto {
   @ApiProperty({ format: 'uuid' })
@@ -129,4 +135,27 @@ export class PublicCheckoutPurchaseRequestDto {
   @ApiProperty()
   @IsBoolean()
   waiverAccepted!: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Token do cartão gerado no navegador com a chave pública do gateway (method=CARD)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  cardToken?: string;
+
+  @ApiPropertyOptional({ example: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(24)
+  installments?: number;
+
+  @ApiPropertyOptional({ type: CheckoutBillingAddress })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CheckoutBillingAddress)
+  billingAddress?: CheckoutBillingAddress;
 }

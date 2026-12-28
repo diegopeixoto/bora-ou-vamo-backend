@@ -1,9 +1,14 @@
 import {
   BadRequestException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -15,7 +20,7 @@ import {
   Prisma,
   RegistrationStatus,
 } from '@prisma/client';
-import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
+import { createHmac, timingSafeEqual } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthenticatedUser } from '../auth/types/auth.types';
 import { AuthService } from '../auth/auth.service';
@@ -23,12 +28,33 @@ import { EmailService } from '../email/email.service';
 import { normalizeCheckoutConfig } from '../organizer/checkout/checkout-config';
 import { assignBibIfNeeded } from '../registrations/bib-assignment';
 import {
+  GatewayCharge,
+  GatewayChargeStatus,
+  PAYMENT_GATEWAY,
+  PAYMENT_REFUND_EVENT_HANDLER,
+  PaymentGateway,
+  PaymentGatewayError,
+  PaymentRefundEventHandler,
+  WebhookRequest,
+} from './gateway/payment-gateway';
+import {
+  CheckoutBillingAddress,
   CheckoutRequestDto,
   PaymentQuoteRequestDto,
   ValidateCouponRequestDto,
 } from './dto/payments.dto';
 
 const CARD_BOLETO_FEE_CENTS = 800;
+
+/** Dados que só quem chama o checkout conhece (comprador e cartão). */
+export interface CheckoutGatewayContext {
+  customer?: { name: string; email: string; document: string; phone: string };
+  card?: {
+    token?: string;
+    installments?: number;
+    billingAddress?: CheckoutBillingAddress;
+  };
+}
 
 type PaymentRow = Prisma.PaymentGetPayload<{
   include: {
@@ -46,6 +72,10 @@ export class PaymentsService {
     private readonly config: ConfigService,
     private readonly emailService: EmailService,
     private readonly authService: AuthService,
+    @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
+    @Optional()
+    @Inject(PAYMENT_REFUND_EVENT_HANDLER)
+    private readonly refundHandler?: PaymentRefundEventHandler,
   ) {}
 
   async quote(user: AuthenticatedUser, dto: PaymentQuoteRequestDto) {
@@ -109,6 +139,7 @@ export class PaymentsService {
     user: AuthenticatedUser,
     dto: CheckoutRequestDto,
     idempotencyKey?: string,
+    context: CheckoutGatewayContext = {},
   ) {
     if (!idempotencyKey?.trim()) {
       throw new BadRequestException('Header Idempotency-Key é obrigatório');
@@ -131,6 +162,7 @@ export class PaymentsService {
         distance: true,
         event: true,
         payment: true,
+        user: { include: { profile: true } },
       },
     });
 
@@ -149,6 +181,11 @@ export class PaymentsService {
           include: { registration: true, coupon: true },
         }),
       );
+    }
+
+    if (registration.payment?.status === PaymentStatus.PAID) {
+      // Nunca apagar um pagamento já pago para criar outro por cima.
+      throw new BadRequestException('Esta inscrição já foi paga');
     }
 
     if (!registration.distanceId) {
@@ -173,23 +210,22 @@ export class PaymentsService {
 
     this.assertMethodAccepted(registration.event, dto.method);
 
-    const pixPayload =
-      dto.method === PaymentMethod.PIX
-        ? this.buildPixPayload(registration.qrCode, quote.totalCents)
-        : null;
-    const boletoBarcode =
-      dto.method === PaymentMethod.BOLETO
-        ? this.buildBoletoBarcode(quote.totalCents)
-        : null;
-    const boletoUrl =
-      dto.method === PaymentMethod.BOLETO
-        ? `https://boleto.sandbox.boraouvamo.local/${registration.id}`
-        : null;
+    const real = this.gateway.provider !== 'sandbox';
+    if (real && dto.method === PaymentMethod.BOLETO) {
+      throw new BadRequestException(
+        'Boleto ainda não está disponível. Pague com Pix ou cartão.',
+      );
+    }
 
-    // Todo método nasce PENDING — confirmação sempre passa pelo webhook
-    // assinado (real gateway em produção, provider "sandbox" em dev/QA).
-    // CARD já confirmou instantaneamente aqui antes, sem nenhum gateway
-    // validar nada: qualquer usuário autenticado virava PAID de graça.
+    const card =
+      dto.method === PaymentMethod.CARD
+        ? this.resolveCard(dto, context, registration.event.maxCardInstallments, real)
+        : null;
+    const customer = this.resolveCustomer(registration, context, real);
+
+    // Todo pagamento nasce PENDING. Só vira PAID por confirmação do
+    // gateway: na resposta síncrona do cartão ou no webhook, sempre depois
+    // de consultar o pedido direto no gateway.
     const payment = await this.prisma.$transaction(async (tx) => {
       if (registration.payment) {
         await tx.payment.delete({ where: { id: registration.payment.id } });
@@ -203,19 +239,93 @@ export class PaymentsService {
           amountCents: quote.totalCents,
           feeCents: quote.feeCents,
           discountCents: quote.discountCents,
-          gatewayProvider: 'sandbox',
-          gatewayPaymentId: `sandbox_${randomBytes(6).toString('hex')}`,
+          gatewayProvider: this.gateway.provider,
           idempotencyKey: idempotencyKey.trim(),
-          pixPayload,
-          boletoUrl,
-          boletoBarcode,
+          installments: card?.installments ?? null,
           couponId: coupon?.id,
         },
-        include: { registration: true, coupon: true },
       });
     });
 
-    return this.toCheckoutDto(payment);
+    if (quote.totalCents <= 0) {
+      // Cupom de 100%: não há o que cobrar no gateway.
+      await this.applyGatewayStatus(payment.id, 'paid');
+      return this.toCheckoutDto(await this.loadPaymentRow(payment.id));
+    }
+
+    let charge: GatewayCharge;
+    try {
+      charge = await this.gateway.createCharge({
+        paymentId: payment.id,
+        registrationId: registration.id,
+        amountCents: quote.totalCents,
+        description: `Inscrição ${registration.event.title}${
+          registration.distance ? ` · ${registration.distance.label}` : ''
+        }`,
+        method: dto.method === PaymentMethod.CARD ? 'credit_card' : 'pix',
+        customer,
+        idempotencyKey: payment.id,
+        pix:
+          dto.method === PaymentMethod.PIX
+            ? { expiresInSeconds: this.pixExpiresInSeconds() }
+            : undefined,
+        card: card ?? undefined,
+      });
+    } catch (error) {
+      // Sem cobrança criada: remove o registro para a próxima tentativa
+      // poder reutilizar a mesma Idempotency-Key.
+      await this.prisma.payment
+        .delete({ where: { id: payment.id } })
+        .catch(() => undefined);
+      throw this.toHttpError(error);
+    }
+
+    await this.prisma.payment.update({
+      where: { id: payment.id },
+      data: {
+        gatewayPaymentId: charge.gatewayPaymentId,
+        gatewayChargeId: charge.gatewayChargeId,
+        pixPayload: charge.pixPayload,
+        pixExpiresAt: charge.pixExpiresAt,
+        failureReason: charge.failureReason,
+        ...(!real && dto.method === PaymentMethod.BOLETO
+          ? {
+              boletoUrl: `https://boleto.sandbox.boraouvamo.local/${registration.id}`,
+              boletoBarcode: this.buildBoletoBarcode(quote.totalCents),
+            }
+          : {}),
+      },
+    });
+
+    if (charge.status !== 'pending') {
+      await this.applyGatewayStatus(payment.id, charge.status, {
+        failureReason: charge.failureReason,
+      });
+    }
+
+    if (charge.status === 'failed' || charge.status === 'cancelled') {
+      throw new HttpException(
+        {
+          code: 'PAYMENT_DECLINED',
+          message:
+            dto.method === PaymentMethod.CARD
+              ? 'Pagamento recusado pelo banco emissor do cartão.'
+              : 'Não foi possível gerar a cobrança. Tente novamente.',
+        },
+        HttpStatus.PAYMENT_REQUIRED,
+      );
+    }
+
+    return this.toCheckoutDto(await this.loadPaymentRow(payment.id));
+  }
+
+  /** Dados públicos que o front precisa para pagar (ex.: tokenizar cartão). */
+  gatewayPublicInfo() {
+    return {
+      provider: this.gateway.provider,
+      cardPublicKey: this.gateway.publicKey,
+      boletoAvailable: this.gateway.provider === 'sandbox',
+    };
   }
 
   async status(user: AuthenticatedUser, id: string) {
@@ -236,7 +346,12 @@ export class PaymentsService {
     body: unknown,
     rawBody: Buffer | undefined,
     signature: string | undefined,
+    headers: Record<string, string | string[] | undefined> = {},
   ) {
+    if (provider !== 'sandbox' && provider === this.gateway.provider) {
+      return this.gatewayWebhook({ headers, body, rawBody });
+    }
+
     this.verifyWebhookAuthenticity(provider, rawBody, signature);
 
     const payload = (body ?? {}) as {
@@ -247,6 +362,9 @@ export class PaymentsService {
 
     const payment = await this.prisma.payment.findFirst({
       where: {
+        // Um aviso de provider genérico/sandbox nunca pode confirmar uma
+        // cobrança criada no gateway real.
+        gatewayProvider: provider,
         OR: [
           payload.paymentId ? { id: payload.paymentId } : undefined,
           payload.gatewayPaymentId
@@ -254,7 +372,6 @@ export class PaymentsService {
             : undefined,
         ].filter(Boolean) as Prisma.PaymentWhereInput[],
       },
-      include: { registration: true, coupon: true },
     });
 
     if (!payment) {
@@ -266,23 +383,148 @@ export class PaymentsService {
       throw new BadRequestException('Status de webhook inválido');
     }
 
-    if (payment.status === PaymentStatus.PAID && nextStatus === PaymentStatus.PAID) {
+    await this.applyGatewayStatus(
+      payment.id,
+      nextStatus === PaymentStatus.PAID
+        ? 'paid'
+        : nextStatus === PaymentStatus.FAILED
+          ? 'failed'
+          : 'cancelled',
+    );
+    return { success: true };
+  }
+
+  /**
+   * Webhook do gateway real. O corpo recebido serve só de gatilho: o estado
+   * que vale é o que o gateway devolve quando consultamos o pedido com a
+   * nossa chave secreta.
+   */
+  private async gatewayWebhook(request: WebhookRequest) {
+    const event = this.gateway.parseWebhook(request);
+
+    if (event.kind === 'ignored') {
       return { success: true };
     }
 
-    await this.prisma.$transaction(async (tx) => {
-      await tx.payment.update({
-        where: { id: payment.id },
-        data: { status: nextStatus },
-      });
+    if (event.kind === 'refund') {
+      if (this.refundHandler) {
+        await this.refundHandler.handleGatewayRefundEvent({
+          gatewayPaymentId: event.gatewayPaymentId,
+          gatewayChargeId: event.gatewayChargeId,
+          status: event.status,
+          amountCents: event.amountCents,
+          raw: event.raw,
+        });
+      } else {
+        this.logger.warn(
+          `Evento de estorno ${event.type} recebido para ${event.gatewayPaymentId}, sem handler registrado`,
+        );
+      }
+      return { success: true };
+    }
 
-      if (nextStatus === PaymentStatus.PAID) {
+    await this.syncWithGateway(event.gatewayPaymentId);
+    return { success: true };
+  }
+
+  /** Consulta o pedido no gateway e aplica o estado no pagamento local. */
+  async syncWithGateway(gatewayPaymentId: string) {
+    let charge: GatewayCharge;
+    try {
+      charge = await this.gateway.getCharge(gatewayPaymentId);
+    } catch (error) {
+      throw this.toHttpError(error);
+    }
+
+    const payment = await this.prisma.payment.findFirst({
+      where: {
+        gatewayProvider: this.gateway.provider,
+        OR: [
+          { gatewayPaymentId: charge.gatewayPaymentId },
+          // O webhook pode chegar antes de gravarmos o id do pedido.
+          ...(charge.paymentId && this.isUuid(charge.paymentId)
+            ? [{ id: charge.paymentId, gatewayPaymentId: null }]
+            : []),
+        ],
+      },
+    });
+
+    if (!payment) {
+      // Pedido que não é nosso (ou de outro ambiente): confirma o
+      // recebimento para o gateway não ficar reenviando.
+      this.logger.warn(
+        `Webhook para pedido desconhecido ${charge.gatewayPaymentId}`,
+      );
+      return null;
+    }
+
+    if (
+      charge.status === 'paid' &&
+      (charge.amountCents == null || charge.amountCents < payment.amountCents)
+    ) {
+      this.logger.error(
+        `Pedido ${charge.gatewayPaymentId} pago com valor ${charge.amountCents} menor que o esperado ${payment.amountCents}; inscrição não confirmada`,
+      );
+      return payment.id;
+    }
+
+    if (!payment.gatewayPaymentId || !payment.gatewayChargeId) {
+      await this.prisma.payment.update({
+        where: { id: payment.id },
+        data: {
+          gatewayPaymentId: charge.gatewayPaymentId,
+          gatewayChargeId: charge.gatewayChargeId,
+        },
+      });
+    }
+
+    await this.applyGatewayStatus(payment.id, charge.status, {
+      failureReason: charge.failureReason,
+    });
+    return payment.id;
+  }
+
+  /**
+   * Único ponto em que um estado vindo do gateway altera pagamento e
+   * inscrição. Idempotente: chamadas repetidas ou concorrentes (resposta
+   * síncrona + webhook) confirmam a inscrição uma vez só.
+   */
+  async applyGatewayStatus(
+    paymentId: string,
+    status: GatewayChargeStatus,
+    details: { failureReason?: string | null } = {},
+  ): Promise<{ changed: boolean }> {
+    if (status === 'pending') return { changed: false };
+
+    if (status === 'refunded') {
+      // Estorno é tratado pelo handler de reembolso, não por aqui.
+      return { changed: false };
+    }
+
+    if (status === 'paid') {
+      const confirmed = await this.prisma.$transaction(async (tx) => {
+        const updated = await tx.payment.updateMany({
+          where: {
+            id: paymentId,
+            status: { in: [PaymentStatus.PENDING, PaymentStatus.FAILED, PaymentStatus.CANCELLED] },
+          },
+          data: { status: PaymentStatus.PAID, failureReason: null },
+        });
+        if (updated.count === 0) return false;
+
+        const payment = await tx.payment.findUniqueOrThrow({
+          where: { id: paymentId },
+        });
+
+        // Ponto de extensão da reserva de vagas: a confirmação da inscrição
+        // (inclusive a que expirou antes de o pagamento chegar) entra aqui.
         await tx.registration.update({
           where: { id: payment.registrationId },
           data: {
             status: RegistrationStatus.CONFIRMED,
             pricePaidCents: payment.amountCents,
             paidAt: new Date(),
+            cancelledAt: null,
           },
         });
         await assignBibIfNeeded(tx, payment.registrationId);
@@ -292,26 +534,197 @@ export class PaymentsService {
             data: { usedCount: { increment: 1 } },
           });
         }
-      }
+        return true;
+      });
 
-      if (
-        nextStatus === PaymentStatus.FAILED ||
-        nextStatus === PaymentStatus.CANCELLED
-      ) {
-        await tx.registration.update({
-          where: { id: payment.registrationId },
-          data: {
-            status: RegistrationStatus.PENDING_PAYMENT,
-          },
-        });
+      if (confirmed) {
+        await this.notifyPaidPurchase(paymentId);
       }
-    });
-
-    if (nextStatus === PaymentStatus.PAID) {
-      await this.notifyPaidPurchase(payment.id);
+      return { changed: confirmed };
     }
 
-    return { success: true };
+    const nextStatus =
+      status === 'failed' ? PaymentStatus.FAILED : PaymentStatus.CANCELLED;
+    const changed = await this.prisma.$transaction(async (tx) => {
+      // Pagamento já pago nunca volta para falho/cancelado por aqui.
+      const updated = await tx.payment.updateMany({
+        where: { id: paymentId, status: PaymentStatus.PENDING },
+        data: {
+          status: nextStatus,
+          failureReason: details.failureReason ?? null,
+        },
+      });
+      return updated.count > 0;
+    });
+    return { changed };
+  }
+
+  private loadPaymentRow(id: string) {
+    return this.prisma.payment.findUniqueOrThrow({
+      where: { id },
+      include: { registration: true, coupon: true },
+    });
+  }
+
+  private pixExpiresInSeconds() {
+    const value = Number(this.config.get('PIX_EXPIRES_IN_SECONDS') ?? 900);
+    return Number.isFinite(value) && value >= 60 ? Math.floor(value) : 900;
+  }
+
+  private isUuid(value: string) {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      value,
+    );
+  }
+
+  private resolveCard(
+    dto: CheckoutRequestDto,
+    context: CheckoutGatewayContext,
+    maxInstallments: number,
+    real: boolean,
+  ) {
+    const installments = context.card?.installments ?? dto.installments ?? 1;
+    if (
+      !Number.isInteger(installments) ||
+      installments < 1 ||
+      installments > Math.max(1, maxInstallments)
+    ) {
+      throw new BadRequestException('Número de parcelas inválido');
+    }
+
+    const token = context.card?.token ?? dto.cardToken;
+    const billingAddress = context.card?.billingAddress ?? dto.billingAddress;
+
+    if (!real) {
+      return token && billingAddress
+        ? { token, installments, billingAddress: this.toGatewayAddress(billingAddress) }
+        : null;
+    }
+
+    if (!token?.trim()) {
+      throw new BadRequestException('Dados do cartão ausentes');
+    }
+    if (!billingAddress) {
+      throw new BadRequestException('Informe o endereço de cobrança do cartão');
+    }
+    return {
+      token: token.trim(),
+      installments,
+      billingAddress: this.toGatewayAddress(billingAddress),
+    };
+  }
+
+  private toGatewayAddress(address: CheckoutBillingAddress) {
+    const state = address.state.trim().toUpperCase();
+    const zipCode = address.zipCode.replace(/\D/g, '');
+    if (zipCode.length !== 8) {
+      throw new BadRequestException('CEP de cobrança inválido');
+    }
+    if (!/^[A-Z]{2}$/.test(state)) {
+      throw new BadRequestException('UF de cobrança inválida');
+    }
+    return {
+      line1: [address.number, address.street, address.neighborhood]
+        .map((part) => part.trim().replace(/,/g, ' '))
+        .join(', ')
+        .slice(0, 256),
+      line2: address.complement?.trim() || undefined,
+      zipCode,
+      city: address.city.trim(),
+      state,
+      country: 'BR',
+    };
+  }
+
+  private resolveCustomer(
+    registration: {
+      athleteProfile: Prisma.JsonValue | null;
+      user: {
+        email: string;
+        phone: string | null;
+        profile: { name: string } | null;
+      };
+    },
+    context: CheckoutGatewayContext,
+    real: boolean,
+  ) {
+    const stored =
+      registration.athleteProfile &&
+      typeof registration.athleteProfile === 'object' &&
+      !Array.isArray(registration.athleteProfile)
+        ? (registration.athleteProfile as Record<string, unknown>)
+        : {};
+    const text = (value: unknown) =>
+      typeof value === 'string' && value.trim() ? value.trim() : null;
+
+    const name =
+      context.customer?.name ??
+      text(stored.name) ??
+      registration.user.profile?.name ??
+      '';
+    const email =
+      context.customer?.email ?? text(stored.email) ?? registration.user.email;
+    const document = (
+      context.customer?.document ??
+      text(stored.cpf) ??
+      ''
+    ).replace(/\D/g, '');
+    let phone = (
+      context.customer?.phone ??
+      text(stored.phone) ??
+      registration.user.phone ??
+      ''
+    ).replace(/\D/g, '');
+    if (phone.length > 11 && phone.startsWith('55')) phone = phone.slice(2);
+
+    if (real) {
+      if (document.length !== 11 && document.length !== 14) {
+        throw new BadRequestException('Informe o CPF para concluir o pagamento');
+      }
+      if (phone.length !== 10 && phone.length !== 11) {
+        throw new BadRequestException(
+          'Informe um telefone com DDD para concluir o pagamento',
+        );
+      }
+      if (name.length < 3) {
+        throw new BadRequestException('Informe o nome completo');
+      }
+    }
+
+    return { name, email, document, phone };
+  }
+
+  private toHttpError(error: unknown) {
+    if (error instanceof HttpException) return error;
+    if (error instanceof PaymentGatewayError) {
+      if (
+        error.statusCode != null &&
+        error.statusCode >= 400 &&
+        error.statusCode < 500 &&
+        error.statusCode !== 401 &&
+        error.statusCode !== 403 &&
+        error.statusCode !== 429
+      ) {
+        // Dados recusados pelo gateway (cartão/token inválido, CPF etc.).
+        return new HttpException(
+          {
+            code: 'PAYMENT_REJECTED',
+            message:
+              'Não foi possível processar o pagamento. Confira os dados e tente de novo.',
+          },
+          HttpStatus.UNPROCESSABLE_ENTITY,
+        );
+      }
+      return new ServiceUnavailableException(
+        'Pagamento temporariamente indisponível. Tente novamente em instantes.',
+      );
+    }
+    this.logger.error(
+      `Erro inesperado no gateway: ${error instanceof Error ? error.message : 'erro'}`,
+    );
+    return new ServiceUnavailableException(
+      'Pagamento temporariamente indisponível. Tente novamente em instantes.',
+    );
   }
 
   private async notifyPaidPurchase(paymentId: string) {
@@ -641,11 +1054,6 @@ export class PaymentsService {
     return coupon;
   }
 
-  private buildPixPayload(qrCode: string, amountCents: number): string {
-    const amount = (amountCents / 100).toFixed(2);
-    return `00020126580014BR.GOV.BCB.PIX0136${qrCode}52040000530398654${String(amount.length).padStart(2, '0')}${amount}5802BR5913BORA OU VAMO6009SALVADOR62070503***6304ABCD`;
-  }
-
   private buildBoletoBarcode(amountCents: number): string {
     const padded = String(amountCents).padStart(10, '0');
     return `23793.38128 60000.000003 00000.000400 1 8434${padded}`;
@@ -661,6 +1069,9 @@ export class PaymentsService {
       feeCents: payment.feeCents,
       discountCents: payment.discountCents,
       pixPayload: payment.pixPayload,
+      pixExpiresAt: payment.pixExpiresAt?.toISOString() ?? null,
+      installments: payment.installments,
+      failureReason: payment.failureReason,
       boletoUrl: payment.boletoUrl,
       boletoBarcode: payment.boletoBarcode,
       createdAt: payment.createdAt.toISOString(),

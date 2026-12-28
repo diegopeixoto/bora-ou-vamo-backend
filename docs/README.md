@@ -18,6 +18,7 @@ API REST compartilhada pelo **mobile (atleta)**, pelo **web (site + painel do or
 | [Clients](./clients.md) | Mobile vs web, roles, superfícies e CORS |
 | [Convenções](./convencoes.md) | Padrões de API, auth, erros, paginação |
 | [E-mails](./emails.md) | Templates Resend + marcador BV |
+| [Pagamentos](./pagamentos.md) | Pagar.me: configuração, fluxo e webhook |
 | [Platform admin](./platform-admin.md) | Overview, orgs, financeiro, disputas, suporte, segurança |
 | [Backup e restauração](./backup.md) | Backup diário do banco e dos documentos, como ligar e como restaurar |
 

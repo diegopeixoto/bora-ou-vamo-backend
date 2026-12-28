@@ -460,8 +460,12 @@ model Payment {
   discountCents    Int           @default(0)
   gatewayProvider  String?
   gatewayPaymentId String?
+  gatewayChargeId  String?
   idempotencyKey   String        @unique
   pixPayload       String?
+  pixExpiresAt     DateTime?
+  installments     Int?
+  failureReason    String?
   boletoUrl        String?
   boletoBarcode    String?
   couponId         String?
@@ -472,6 +476,7 @@ model Payment {
   coupon       Coupon?      @relation(fields: [couponId], references: [id], onDelete: SetNull)
 
   @@index([status])
+  @@index([gatewayPaymentId])
 }
 
 model Coupon {

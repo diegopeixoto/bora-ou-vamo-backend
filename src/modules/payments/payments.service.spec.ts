@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ForbiddenException,
+  HttpException,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -22,6 +23,13 @@ import { AuthService } from '../auth/auth.service';
 import { AuthenticatedUser } from '../auth/types/auth.types';
 import { EmailService } from '../email/email.service';
 import { assignBibIfNeeded } from '../registrations/bib-assignment';
+import {
+  GatewayCharge,
+  PaymentGateway,
+  PaymentGatewayError,
+  PaymentRefundEventHandler,
+} from './gateway/payment-gateway';
+import { SandboxGateway } from './gateway/sandbox.gateway';
 import { PaymentsService } from './payments.service';
 
 jest.mock('../registrations/bib-assignment', () => ({
@@ -66,13 +74,53 @@ describe('PaymentsService', () => {
   let emailService: { sendByKey: jest.Mock };
   let authService: { webOrigin: jest.Mock; sendPasswordSetupEmail: jest.Mock };
 
-  function build(config: Record<string, unknown> = {}) {
+  function build(
+    config: Record<string, unknown> = {},
+    gateway: PaymentGateway = new SandboxGateway(true),
+    refundHandler?: PaymentRefundEventHandler,
+  ) {
     return new PaymentsService(
       asPrismaService(prisma),
       createConfigMock(config),
       emailService as unknown as EmailService,
       authService as unknown as AuthService,
+      gateway,
+      refundHandler,
     );
+  }
+
+  /** Cobrança como o gateway real devolve em createCharge/getCharge. */
+  function gatewayCharge(overrides: Partial<GatewayCharge> = {}): GatewayCharge {
+    return {
+      gatewayPaymentId: 'or_1',
+      gatewayChargeId: 'ch_1',
+      status: 'pending',
+      amountCents: 10000,
+      pixPayload: null,
+      pixExpiresAt: null,
+      failureReason: null,
+      paymentId: 'pay-1',
+      raw: null,
+      ...overrides,
+    };
+  }
+
+  /** Gateway real falso (Pagar.me), com cada chamada controlada pelo teste. */
+  function fakeGateway() {
+    return {
+      provider: 'pagarme',
+      publicKey: 'pk_test_abc',
+      createCharge: jest.fn().mockResolvedValue(gatewayCharge()),
+      getCharge: jest.fn().mockResolvedValue(gatewayCharge()),
+      refundCharge: jest.fn(),
+      parseWebhook: jest.fn(),
+    };
+  }
+
+  /** Estado do banco em que `applyGatewayStatus` consegue mudar o pagamento. */
+  function mockPaymentTransition(row = paymentRow()) {
+    prisma.payment.updateMany.mockResolvedValue({ count: 1 });
+    prisma.payment.findUniqueOrThrow.mockResolvedValue(row);
   }
 
   beforeEach(() => {
@@ -228,11 +276,20 @@ describe('PaymentsService', () => {
         qrCode: 'BV-ABCD1234',
         extras: null,
         payment: null,
+        athleteProfile: null,
+        distance: { label: '10 km' },
+        user: {
+          email: athlete.email,
+          phone: '71999990000',
+          profile: { name: 'Ana Souza' },
+        },
         event: {
+          title: 'Corrida Teste',
           status: EventStatus.PUBLISHED,
           acceptPix: true,
           acceptCard: true,
           acceptBoleto: false,
+          maxCardInstallments: 6,
         },
         ...overrides,
       });
@@ -242,10 +299,37 @@ describe('PaymentsService', () => {
         event: { allowCoupons: true },
       });
       prisma.payment.create.mockImplementation(
-        ({ data }: { data: Record<string, unknown> }) =>
-          Promise.resolve(paymentRow(data)),
+        ({ data }: { data: Record<string, unknown> }) => {
+          // O checkout relê o pagamento depois de falar com o gateway.
+          prisma.payment.findUniqueOrThrow.mockResolvedValue(paymentRow(data));
+          return Promise.resolve(paymentRow(data));
+        },
       );
     }
+
+    const billingAddress = {
+      zipCode: '40140-110',
+      street: 'Av. Oceânica',
+      number: '100',
+      neighborhood: 'Barra',
+      city: 'Salvador',
+      state: 'ba',
+    };
+    const buyer = {
+      customer: {
+        name: 'Ana Souza',
+        email: athlete.email,
+        document: '529.982.247-25',
+        phone: '(71) 99999-0000',
+      },
+    };
+    const cardDto = {
+      ...dto,
+      method: PaymentMethod.CARD,
+      cardToken: 'token_abc',
+      installments: 3,
+      billingAddress,
+    };
 
     it('exige o header Idempotency-Key', async () => {
       await expect(build().checkout(athlete, dto, '  ')).rejects.toThrow(
@@ -348,6 +432,274 @@ describe('PaymentsService', () => {
       });
       expect(prisma.payment.create).toHaveBeenCalledTimes(1);
     });
+
+    it('nunca apaga um pagamento já pago para criar outro', async () => {
+      mockRegistration({
+        payment: { id: 'pay-pago', status: PaymentStatus.PAID },
+      });
+      await expect(build().checkout(athlete, dto, 'chave-3')).rejects.toThrow(
+        'Esta inscrição já foi paga',
+      );
+      expect(prisma.payment.delete).not.toHaveBeenCalled();
+      expect(prisma.payment.create).not.toHaveBeenCalled();
+    });
+
+    it('confirma direto, sem cobrar no gateway, quando o cupom zera o valor', async () => {
+      mockRegistration();
+      prisma.event.findUnique.mockResolvedValue({
+        organizationId: 'org-1',
+        allowCoupons: true,
+      });
+      prisma.coupon.findFirst.mockResolvedValue({
+        id: 'cup-1',
+        type: CouponType.PERCENT,
+        value: 100,
+        maxUses: null,
+        usedCount: 0,
+      });
+      prisma.payment.updateMany.mockResolvedValue({ count: 1 });
+      const gateway = fakeGateway();
+      await build({}, gateway).checkout(
+        athlete,
+        { ...dto, couponCode: 'GRATIS' },
+        'chave-4',
+        buyer,
+      );
+      expect(gateway.createCharge).not.toHaveBeenCalled();
+      expect(prisma.registration.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: RegistrationStatus.CONFIRMED }),
+        }),
+      );
+    });
+
+    describe('com o gateway real', () => {
+      it('cria o Pix no gateway e guarda o código, a validade e os ids', async () => {
+        mockRegistration();
+        const gateway = fakeGateway();
+        const expiresAt = new Date('2026-01-10T12:15:00Z');
+        gateway.createCharge.mockResolvedValue(
+          gatewayCharge({ pixPayload: '000201pix', pixExpiresAt: expiresAt }),
+        );
+
+        await build({ PIX_EXPIRES_IN_SECONDS: 600 }, gateway).checkout(
+          athlete,
+          dto,
+          'chave-1',
+          buyer,
+        );
+
+        expect(prisma.payment.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              status: PaymentStatus.PENDING,
+              gatewayProvider: 'pagarme',
+            }),
+          }),
+        );
+        expect(gateway.createCharge).toHaveBeenCalledWith(
+          expect.objectContaining({
+            paymentId: 'pay-1',
+            registrationId: 'reg-1',
+            amountCents: 10000,
+            method: 'pix',
+            idempotencyKey: 'pay-1',
+            pix: { expiresInSeconds: 600 },
+            customer: {
+              name: 'Ana Souza',
+              email: athlete.email,
+              document: '52998224725',
+              phone: '71999990000',
+            },
+          }),
+        );
+        expect(prisma.payment.update).toHaveBeenCalledWith({
+          where: { id: 'pay-1' },
+          data: expect.objectContaining({
+            gatewayPaymentId: 'or_1',
+            gatewayChargeId: 'ch_1',
+            pixPayload: '000201pix',
+            pixExpiresAt: expiresAt,
+          }),
+        });
+        // Pix nasce pendente: quem confirma é o webhook.
+        expect(prisma.payment.updateMany).not.toHaveBeenCalled();
+        expect(prisma.registration.update).not.toHaveBeenCalled();
+      });
+
+      it('confirma a inscrição quando o cartão é aprovado na hora', async () => {
+        mockRegistration();
+        prisma.payment.updateMany.mockResolvedValue({ count: 1 });
+        const gateway = fakeGateway();
+        gateway.createCharge.mockResolvedValue(
+          gatewayCharge({ status: 'paid', amountCents: 10800 }),
+        );
+
+        await build({}, gateway).checkout(athlete, cardDto, 'chave-1', buyer);
+
+        expect(gateway.createCharge).toHaveBeenCalledWith(
+          expect.objectContaining({
+            method: 'credit_card',
+            amountCents: 10800,
+            card: {
+              token: 'token_abc',
+              installments: 3,
+              billingAddress: {
+                line1: '100, Av. Oceânica, Barra',
+                line2: undefined,
+                zipCode: '40140110',
+                city: 'Salvador',
+                state: 'BA',
+                country: 'BR',
+              },
+            },
+          }),
+        );
+        expect(prisma.payment.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({ installments: 3 }),
+          }),
+        );
+        expect(prisma.registration.update).toHaveBeenCalledWith({
+          where: { id: 'reg-1' },
+          data: expect.objectContaining({
+            status: RegistrationStatus.CONFIRMED,
+          }),
+        });
+      });
+
+      it('responde 402 PAYMENT_DECLINED quando o cartão é recusado, sem confirmar', async () => {
+        mockRegistration();
+        prisma.payment.updateMany.mockResolvedValue({ count: 1 });
+        const gateway = fakeGateway();
+        gateway.createCharge.mockResolvedValue(
+          gatewayCharge({ status: 'failed', failureReason: 'Saldo insuficiente' }),
+        );
+
+        const error = await build({}, gateway)
+          .checkout(athlete, cardDto, 'chave-1', buyer)
+          .catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(HttpException);
+        expect((error as HttpException).getStatus()).toBe(402);
+        expect((error as HttpException).getResponse()).toMatchObject({
+          code: 'PAYMENT_DECLINED',
+        });
+        expect(prisma.payment.updateMany).toHaveBeenCalledWith({
+          where: { id: 'pay-1', status: PaymentStatus.PENDING },
+          data: {
+            status: PaymentStatus.FAILED,
+            failureReason: 'Saldo insuficiente',
+          },
+        });
+        expect(prisma.registration.update).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        [422, 'PAYMENT_REJECTED', 422],
+        [500, undefined, 503],
+        [401, undefined, 503],
+        [null, undefined, 503],
+      ])(
+        'apaga o pagamento quando o gateway falha com %s e libera nova tentativa',
+        async (gatewayStatus, code, httpStatus) => {
+          mockRegistration();
+          const gateway = fakeGateway();
+          gateway.createCharge.mockRejectedValue(
+            new PaymentGatewayError('falhou', gatewayStatus, null),
+          );
+          prisma.payment.delete.mockResolvedValue({});
+
+          const error = await build({}, gateway)
+            .checkout(athlete, cardDto, 'chave-1', buyer)
+            .catch((e: unknown) => e);
+
+          expect((error as HttpException).getStatus()).toBe(httpStatus);
+          if (code) {
+            expect((error as HttpException).getResponse()).toMatchObject({ code });
+          }
+          expect(prisma.payment.delete).toHaveBeenCalledWith({
+            where: { id: 'pay-1' },
+          });
+          expect(prisma.payment.updateMany).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each([
+        ['sem token do cartão', { cardToken: undefined }, 'Dados do cartão ausentes'],
+        [
+          'sem endereço de cobrança',
+          { billingAddress: undefined },
+          'Informe o endereço de cobrança do cartão',
+        ],
+        ['com parcelas acima do limite do evento', { installments: 7 }, 'Número de parcelas inválido'],
+        [
+          'com CEP inválido',
+          { billingAddress: { ...billingAddress, zipCode: '123' } },
+          'CEP de cobrança inválido',
+        ],
+      ])('recusa cartão %s antes de criar o pagamento', async (_caso, overrides, message) => {
+        mockRegistration();
+        const gateway = fakeGateway();
+        await expect(
+          build({}, gateway).checkout(
+            athlete,
+            { ...cardDto, ...overrides },
+            'chave-1',
+            buyer,
+          ),
+        ).rejects.toThrow(message);
+        expect(prisma.payment.create).not.toHaveBeenCalled();
+        expect(gateway.createCharge).not.toHaveBeenCalled();
+      });
+
+      it('exige CPF do comprador', async () => {
+        mockRegistration();
+        const gateway = fakeGateway();
+        await expect(
+          build({}, gateway).checkout(athlete, dto, 'chave-1'),
+        ).rejects.toThrow('Informe o CPF para concluir o pagamento');
+        expect(prisma.payment.create).not.toHaveBeenCalled();
+      });
+
+      it('não oferece boleto', async () => {
+        mockRegistration({
+          event: {
+            title: 'Corrida Teste',
+            status: EventStatus.PUBLISHED,
+            acceptPix: true,
+            acceptCard: true,
+            acceptBoleto: true,
+            maxCardInstallments: 1,
+          },
+        });
+        const gateway = fakeGateway();
+        await expect(
+          build({}, gateway).checkout(
+            athlete,
+            { ...dto, method: PaymentMethod.BOLETO },
+            'chave-1',
+            buyer,
+          ),
+        ).rejects.toThrow('Boleto ainda não está disponível');
+        expect(build({}, gateway).gatewayPublicInfo()).toEqual({
+          provider: 'pagarme',
+          cardPublicKey: 'pk_test_abc',
+          boletoAvailable: false,
+        });
+      });
+    });
+
+    it('avisa que o pagamento está indisponível quando não há gateway em produção', async () => {
+      mockRegistration();
+      prisma.payment.delete.mockResolvedValue({});
+      await expect(
+        build({}, new SandboxGateway(false)).checkout(athlete, dto, 'chave-1'),
+      ).rejects.toThrow('Pagamento indisponível: gateway não configurado');
+      expect(prisma.payment.delete).toHaveBeenCalledWith({
+        where: { id: 'pay-1' },
+      });
+    });
   });
 
   describe('webhook', () => {
@@ -415,11 +767,21 @@ describe('PaymentsService', () => {
 
       it('confirma a inscrição quando o pagamento é aprovado', async () => {
         prisma.payment.findFirst.mockResolvedValue(paymentRow());
+        mockPaymentTransition();
         await expect(deliver()).resolves.toEqual({ success: true });
 
-        expect(prisma.payment.update).toHaveBeenCalledWith({
-          where: { id: 'pay-1' },
-          data: { status: PaymentStatus.PAID },
+        expect(prisma.payment.updateMany).toHaveBeenCalledWith({
+          where: {
+            id: 'pay-1',
+            status: {
+              in: [
+                PaymentStatus.PENDING,
+                PaymentStatus.FAILED,
+                PaymentStatus.CANCELLED,
+              ],
+            },
+          },
+          data: { status: PaymentStatus.PAID, failureReason: null },
         });
         expect(prisma.registration.update).toHaveBeenCalledWith({
           where: { id: 'reg-1' },
@@ -437,6 +799,7 @@ describe('PaymentsService', () => {
         prisma.payment.findFirst.mockResolvedValue(
           paymentRow({ couponId: 'cup-1' }),
         );
+        mockPaymentTransition(paymentRow({ couponId: 'cup-1' }));
         await deliver();
         expect(prisma.coupon.update).toHaveBeenCalledWith({
           where: { id: 'cup-1' },
@@ -444,8 +807,17 @@ describe('PaymentsService', () => {
         });
       });
 
+      it('só procura o pagamento entre os do próprio provider', async () => {
+        prisma.payment.findFirst.mockResolvedValue(null);
+        await expect(deliver()).rejects.toThrow(NotFoundException);
+        expect(prisma.payment.findFirst).toHaveBeenCalledWith({
+          where: expect.objectContaining({ gatewayProvider: 'gateway' }),
+        });
+      });
+
       it('envia o e-mail de inscrição confirmada', async () => {
         prisma.payment.findFirst.mockResolvedValue(paymentRow());
+        mockPaymentTransition();
         prisma.payment.findUnique.mockResolvedValue({
           ...paymentRow({ status: PaymentStatus.PAID }),
           registration: {
@@ -489,8 +861,11 @@ describe('PaymentsService', () => {
         prisma.payment.findFirst.mockResolvedValue(
           paymentRow({ status: PaymentStatus.PAID, couponId: 'cup-1' }),
         );
+        // O banco não encontra pagamento em estado que ainda possa virar pago.
+        prisma.payment.updateMany.mockResolvedValue({ count: 0 });
         await expect(deliver()).resolves.toEqual({ success: true });
-        expect(prisma.$transaction).not.toHaveBeenCalled();
+        expect(prisma.registration.update).not.toHaveBeenCalled();
+        expect(assignBibIfNeeded).not.toHaveBeenCalled();
         expect(prisma.coupon.update).not.toHaveBeenCalled();
         expect(emailService.sendByKey).not.toHaveBeenCalled();
       });
@@ -502,15 +877,14 @@ describe('PaymentsService', () => {
         'mantém a inscrição aguardando pagamento quando chega "%s"',
         async (status, expected) => {
           prisma.payment.findFirst.mockResolvedValue(paymentRow());
+          prisma.payment.updateMany.mockResolvedValue({ count: 1 });
           await deliver({ paymentId: 'pay-1', status });
-          expect(prisma.payment.update).toHaveBeenCalledWith({
-            where: { id: 'pay-1' },
-            data: { status: expected },
+          // Só um pagamento pendente pode falhar; um já pago não volta atrás.
+          expect(prisma.payment.updateMany).toHaveBeenCalledWith({
+            where: { id: 'pay-1', status: PaymentStatus.PENDING },
+            data: { status: expected, failureReason: null },
           });
-          expect(prisma.registration.update).toHaveBeenCalledWith({
-            where: { id: 'reg-1' },
-            data: { status: RegistrationStatus.PENDING_PAYMENT },
-          });
+          expect(prisma.registration.update).not.toHaveBeenCalled();
           expect(emailService.sendByKey).not.toHaveBeenCalled();
         },
       );
@@ -520,12 +894,224 @@ describe('PaymentsService', () => {
         await expect(
           deliver({ paymentId: 'pay-1', status: 'whatever' }),
         ).rejects.toThrow(BadRequestException);
-        expect(prisma.payment.update).not.toHaveBeenCalled();
+        expect(prisma.payment.updateMany).not.toHaveBeenCalled();
       });
 
       it('responde 404 quando o pagamento não existe', async () => {
         prisma.payment.findFirst.mockResolvedValue(null);
         await expect(deliver()).rejects.toThrow(NotFoundException);
+      });
+    });
+
+    describe('gateway real (Pagar.me)', () => {
+      const headers = { authorization: 'Basic abc' };
+      const event = { type: 'order.paid', data: { id: 'or_1' } };
+      const pagarmePayment = () =>
+        paymentRow({
+          gatewayProvider: 'pagarme',
+          gatewayPaymentId: 'or_1',
+          gatewayChargeId: 'ch_1',
+        });
+
+      function setup(refundHandler?: PaymentRefundEventHandler) {
+        const gateway = fakeGateway();
+        gateway.parseWebhook.mockReturnValue({
+          kind: 'charge',
+          gatewayPaymentId: 'or_1',
+          type: 'order.paid',
+        });
+        const service = build({}, gateway, refundHandler);
+        const deliver = () =>
+          service.webhook('pagarme', event, undefined, undefined, headers);
+        return { gateway, deliver };
+      }
+
+      it('entrega cabeçalhos e corpo ao gateway, sem depender do segredo genérico', async () => {
+        const { gateway, deliver } = setup();
+        gateway.parseWebhook.mockReturnValue({ kind: 'ignored', type: 'x' });
+        await expect(deliver()).resolves.toEqual({ success: true });
+        expect(gateway.parseWebhook).toHaveBeenCalledWith({
+          headers,
+          body: event,
+          rawBody: undefined,
+        });
+        expect(gateway.getCharge).not.toHaveBeenCalled();
+      });
+
+      it('recusa o aviso que o gateway não autentica, sem tocar no banco', async () => {
+        const { gateway, deliver } = setup();
+        gateway.parseWebhook.mockImplementation(() => {
+          throw new UnauthorizedException('Webhook não autorizado');
+        });
+        await expect(deliver()).rejects.toThrow(UnauthorizedException);
+        expect(gateway.getCharge).not.toHaveBeenCalled();
+        expect(prisma.payment.findFirst).not.toHaveBeenCalled();
+      });
+
+      it('confirma a inscrição quando o gateway diz que o pedido foi pago', async () => {
+        const { gateway, deliver } = setup();
+        gateway.getCharge.mockResolvedValue(gatewayCharge({ status: 'paid' }));
+        prisma.payment.findFirst.mockResolvedValue(pagarmePayment());
+        mockPaymentTransition(pagarmePayment());
+
+        await expect(deliver()).resolves.toEqual({ success: true });
+
+        expect(gateway.getCharge).toHaveBeenCalledWith('or_1');
+        expect(prisma.payment.findFirst).toHaveBeenCalledWith({
+          where: expect.objectContaining({ gatewayProvider: 'pagarme' }),
+        });
+        expect(prisma.registration.update).toHaveBeenCalledWith({
+          where: { id: 'reg-1' },
+          data: expect.objectContaining({
+            status: RegistrationStatus.CONFIRMED,
+            pricePaidCents: 10000,
+          }),
+        });
+      });
+
+      it('não confirma quando o aviso diz "pago" mas o gateway ainda vê pendente', async () => {
+        const { gateway, deliver } = setup();
+        gateway.getCharge.mockResolvedValue(gatewayCharge({ status: 'pending' }));
+        prisma.payment.findFirst.mockResolvedValue(pagarmePayment());
+
+        await expect(deliver()).resolves.toEqual({ success: true });
+
+        expect(prisma.payment.updateMany).not.toHaveBeenCalled();
+        expect(prisma.registration.update).not.toHaveBeenCalled();
+      });
+
+      it('não confirma pedido pago com valor menor que o esperado', async () => {
+        const { gateway, deliver } = setup();
+        gateway.getCharge.mockResolvedValue(
+          gatewayCharge({ status: 'paid', amountCents: 9999 }),
+        );
+        prisma.payment.findFirst.mockResolvedValue(pagarmePayment());
+
+        await expect(deliver()).resolves.toEqual({ success: true });
+
+        expect(prisma.payment.updateMany).not.toHaveBeenCalled();
+        expect(prisma.registration.update).not.toHaveBeenCalled();
+      });
+
+      it('confirma uma vez só quando o mesmo aviso chega repetido', async () => {
+        const { gateway, deliver } = setup();
+        gateway.getCharge.mockResolvedValue(gatewayCharge({ status: 'paid' }));
+        prisma.payment.findFirst.mockResolvedValue(pagarmePayment());
+        prisma.payment.findUniqueOrThrow.mockResolvedValue(pagarmePayment());
+        prisma.payment.updateMany
+          .mockResolvedValueOnce({ count: 1 })
+          .mockResolvedValue({ count: 0 });
+
+        await deliver();
+        await deliver();
+
+        expect(prisma.registration.update).toHaveBeenCalledTimes(1);
+        expect(assignBibIfNeeded).toHaveBeenCalledTimes(1);
+      });
+
+      it('grava os ids do gateway quando o aviso chega antes da resposta do checkout', async () => {
+        const { gateway, deliver } = setup();
+        const paymentId = '7f1c0f2e-6c1b-4a0e-9d3a-2b1f0e9d8c7b';
+        gateway.getCharge.mockResolvedValue(
+          gatewayCharge({ status: 'paid', paymentId }),
+        );
+        const row = paymentRow({ id: paymentId, gatewayProvider: 'pagarme' });
+        prisma.payment.findFirst.mockResolvedValue(row);
+        mockPaymentTransition(row);
+
+        await deliver();
+
+        expect(prisma.payment.findFirst).toHaveBeenCalledWith({
+          where: {
+            gatewayProvider: 'pagarme',
+            OR: [
+              { gatewayPaymentId: 'or_1' },
+              { id: paymentId, gatewayPaymentId: null },
+            ],
+          },
+        });
+        expect(prisma.payment.update).toHaveBeenCalledWith({
+          where: { id: paymentId },
+          data: { gatewayPaymentId: 'or_1', gatewayChargeId: 'ch_1' },
+        });
+      });
+
+      it('marca como falho o pagamento pendente que o gateway recusou', async () => {
+        const { gateway, deliver } = setup();
+        gateway.getCharge.mockResolvedValue(
+          gatewayCharge({ status: 'failed', failureReason: 'Recusado' }),
+        );
+        prisma.payment.findFirst.mockResolvedValue(pagarmePayment());
+        prisma.payment.updateMany.mockResolvedValue({ count: 1 });
+
+        await deliver();
+
+        expect(prisma.payment.updateMany).toHaveBeenCalledWith({
+          where: { id: 'pay-1', status: PaymentStatus.PENDING },
+          data: { status: PaymentStatus.FAILED, failureReason: 'Recusado' },
+        });
+        expect(prisma.registration.update).not.toHaveBeenCalled();
+      });
+
+      it('responde sucesso para pedido que não é nosso, sem alterar nada', async () => {
+        const { gateway, deliver } = setup();
+        gateway.getCharge.mockResolvedValue(gatewayCharge({ status: 'paid' }));
+        prisma.payment.findFirst.mockResolvedValue(null);
+
+        await expect(deliver()).resolves.toEqual({ success: true });
+        expect(prisma.payment.updateMany).not.toHaveBeenCalled();
+      });
+
+      it('responde 503 quando não consegue consultar o gateway, para ele reenviar', async () => {
+        const { gateway, deliver } = setup();
+        gateway.getCharge.mockRejectedValue(
+          new PaymentGatewayError('fora do ar', 500, null),
+        );
+        const error = await deliver().catch((e: unknown) => e);
+        expect((error as HttpException).getStatus()).toBe(503);
+        expect(prisma.payment.findFirst).not.toHaveBeenCalled();
+      });
+
+      it('encaminha o aviso de estorno ao handler de reembolso, sem confirmar nada', async () => {
+        const handler = { handleGatewayRefundEvent: jest.fn() };
+        const { gateway, deliver } = setup(handler);
+        gateway.parseWebhook.mockReturnValue({
+          kind: 'refund',
+          gatewayPaymentId: 'or_1',
+          gatewayChargeId: 'ch_1',
+          status: 'refunded',
+          amountCents: 10000,
+          type: 'charge.refunded',
+          raw: event,
+        });
+
+        await expect(deliver()).resolves.toEqual({ success: true });
+
+        expect(handler.handleGatewayRefundEvent).toHaveBeenCalledWith({
+          gatewayPaymentId: 'or_1',
+          gatewayChargeId: 'ch_1',
+          status: 'refunded',
+          amountCents: 10000,
+          raw: event,
+        });
+        expect(gateway.getCharge).not.toHaveBeenCalled();
+        expect(prisma.payment.updateMany).not.toHaveBeenCalled();
+      });
+
+      it('não deixa o webhook do sandbox confirmar cobrança do gateway real', async () => {
+        const { gateway } = setup();
+        const service = build(
+          { NODE_ENV: 'development', PAYMENTS_SANDBOX_ENABLED: true },
+          gateway,
+        );
+        prisma.payment.findFirst.mockResolvedValue(null);
+        await expect(
+          service.webhook('sandbox', body, raw, undefined),
+        ).rejects.toThrow(NotFoundException);
+        expect(prisma.payment.findFirst).toHaveBeenCalledWith({
+          where: expect.objectContaining({ gatewayProvider: 'sandbox' }),
+        });
+        expect(gateway.parseWebhook).not.toHaveBeenCalled();
       });
     });
   });
