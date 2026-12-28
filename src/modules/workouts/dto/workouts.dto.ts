@@ -1,7 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsDateString, IsOptional, IsUUID } from 'class-validator';
 import { PaginationMetaDto } from '../../../common/dto/api-response.dto';
-import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 
 export class WorkoutExerciseDto {
   @ApiProperty({ format: 'uuid' })
