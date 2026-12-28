@@ -145,7 +145,11 @@ async function errorCode(promise: Promise<unknown>) {
 
 describe('PublicCheckoutService', () => {
   let prisma: PrismaMock;
-  let payments: { computeCheckoutQuote: jest.Mock; checkout: jest.Mock };
+  let payments: {
+    computeCheckoutQuote: jest.Mock;
+    checkout: jest.Mock;
+    gatewayPublicInfo: jest.Mock;
+  };
   let service: PublicCheckoutService;
   let counts: Counts;
 
@@ -166,6 +170,11 @@ describe('PublicCheckoutService', () => {
     payments = {
       computeCheckoutQuote: jest.fn(),
       checkout: jest.fn().mockResolvedValue({ id: 'pay-1' }),
+      gatewayPublicInfo: jest.fn().mockReturnValue({
+        provider: 'pagarme',
+        cardPublicKey: 'pk_test_abc',
+        boletoAvailable: false,
+      }),
     };
     service = new PublicCheckoutService(
       asPrismaService(prisma),
@@ -212,6 +221,15 @@ describe('PublicCheckoutService', () => {
       expect(result.distances).toEqual([
         { id: 'dist-1', label: '10 km', priceCents: 10000 },
       ]);
+    });
+
+    it('informa ao front o gateway e a chave pública para tokenizar o cartão', async () => {
+      const result = await service.getByToken(TOKEN);
+      expect(result.payment).toEqual({
+        provider: 'pagarme',
+        cardPublicKey: 'pk_test_abc',
+        boletoAvailable: false,
+      });
     });
 
     it('encontra o checkout pelo slug do evento quando o token não existe', async () => {
@@ -379,6 +397,19 @@ describe('PublicCheckoutService', () => {
           method: PaymentMethod.PIX,
         }),
         'chave-1',
+        {
+          customer: {
+            name: 'Ana Souza',
+            email: 'ana@teste.com',
+            document: '52998224725',
+            phone: '71999990000',
+          },
+          card: {
+            token: undefined,
+            installments: undefined,
+            billingAddress: undefined,
+          },
+        },
       );
       expect(result).toMatchObject({
         paymentId: 'pay-1',
@@ -493,6 +524,43 @@ describe('PublicCheckoutService', () => {
         expect.anything(),
         expect.objectContaining({ registrationId: 'reg-pendente' }),
         'chave-2',
+        expect.objectContaining({
+          customer: expect.objectContaining({ document: '52998224725' }),
+        }),
+      );
+    });
+
+    it('repassa o token do cartão, as parcelas e o endereço de cobrança ao pagamento', async () => {
+      mockCheckout({ maxCardInstallments: 6 });
+      const billingAddress = {
+        zipCode: '40140-110',
+        street: 'Av. Oceânica',
+        number: '100',
+        neighborhood: 'Barra',
+        city: 'Salvador',
+        state: 'BA',
+      };
+      await service.purchase(
+        TOKEN,
+        purchaseDto({
+          method: PaymentMethod.CARD,
+          cardToken: 'token_abc',
+          installments: 3,
+          billingAddress,
+        }),
+        'chave-3',
+      );
+      expect(payments.checkout).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ method: PaymentMethod.CARD }),
+        'chave-3',
+        expect.objectContaining({
+          card: { token: 'token_abc', installments: 3, billingAddress },
+        }),
+      );
+      // O token do cartão não é gravado na inscrição.
+      expect(JSON.stringify(prisma.registration.create.mock.calls)).not.toContain(
+        'token_abc',
       );
     });
 
