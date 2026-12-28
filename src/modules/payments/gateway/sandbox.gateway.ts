@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ServiceUnavailableException } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import {
   CreateChargeInput,
@@ -69,7 +69,9 @@ export class SandboxGateway implements PaymentGateway {
 
   private assertEnabled() {
     if (!this.enabled) {
-      throw new ForbiddenException('Pagamento indisponível neste ambiente');
+      throw new ServiceUnavailableException(
+        'Pagamento indisponível: gateway não configurado',
+      );
     }
   }
 }
