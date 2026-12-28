@@ -7,7 +7,8 @@
  * - Repasse ao organizador: D+2 de cada pagamento (decisão do produto em
  *   2026-12-28). O prazo por meio de pagamento fica em PaymentFeeRule.
  * - O custo do gateway é pago pelo comprador (Payment.feeCents). Do organizador
- *   sai a taxa da plataforma (Organization.platformFeePercent).
+ *   saem a taxa da plataforma (Organization.platformFeePercent) e o
+ *   processamento (2%), os dois sobre o valor da inscrição.
  */
 function intFromEnv(name: string, fallback: number): number {
   const parsed = Number.parseInt(process.env[name] ?? '', 10);
@@ -23,10 +24,11 @@ export const FINANCE_RULES = {
   /** Dias antes da prova até quando o atleta cancela com reembolso. */
   athleteRefundDeadlineDays: intFromEnv('REFUND_ATHLETE_DEADLINE_DAYS', 10),
   /**
-   * Percentual extra de processamento descontado do organizador. Zero por
-   * padrão: o custo do gateway já é cobrado do comprador.
+   * Percentual de processamento descontado do organizador, sobre o valor da
+   * inscrição (decisão do produto em 2026-12-28). É além da taxa de pagamento
+   * que o comprador paga.
    */
-  processingFeePercent: floatFromEnv('PAYOUT_PROCESSING_FEE_PERCENT', 0),
+  processingFeePercent: floatFromEnv('PAYOUT_PROCESSING_FEE_PERCENT', 2),
   /** Tentativas de estorno no gateway antes de exigir ação do admin. */
   refundMaxAttempts: intFromEnv('REFUND_MAX_ATTEMPTS', 5),
 };
@@ -103,7 +105,7 @@ export function computePayoutTotals(
     const serviceFee = Math.min(Math.max(payment.feeCents, 0), amount);
     const base = amount - serviceFee;
     const platformFee = Math.round((base * platformFeePercent) / 100);
-    const processing = Math.round((amount * processingFeePercent) / 100);
+    const processing = Math.round((base * processingFeePercent) / 100);
     grossCents += amount;
     feesCents += Math.min(serviceFee + platformFee + processing, amount);
   }
