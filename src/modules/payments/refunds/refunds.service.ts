@@ -25,10 +25,14 @@ import {
 import { PayoutsService } from '../../payouts/payouts.service';
 import { SystemLogsService } from '../../system-logs/system-logs.service';
 import {
-  GatewayRefundEvent,
-  REFUND_GATEWAY,
-  RefundGateway,
-} from './refund-gateway';
+  PAYMENT_GATEWAY,
+  PaymentGateway,
+  PaymentRefundEventHandler,
+} from '../gateway/payment-gateway';
+
+type GatewayRefundEvent = Parameters<
+  PaymentRefundEventHandler['handleGatewayRefundEvent']
+>[0];
 
 const refundInclude = {
   payment: {
@@ -66,12 +70,12 @@ function brl(cents: number): string {
 }
 
 @Injectable()
-export class RefundsService {
+export class RefundsService implements PaymentRefundEventHandler {
   private readonly logger = new Logger(RefundsService.name);
 
   constructor(
     private readonly prisma: PrismaService,
-    @Inject(REFUND_GATEWAY) private readonly gateway: RefundGateway,
+    @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
     private readonly payoutsService: PayoutsService,
     private readonly emailService: EmailService,
     private readonly systemLogs: SystemLogsService,
@@ -313,20 +317,35 @@ export class RefundsService {
       return;
     }
 
-    // `gatewayChargeId` chega com a integração do Pagar.me; até lá o id do
-    // gateway é o único que existe.
-    const payment = refund.payment as typeof refund.payment & {
-      gatewayChargeId?: string | null;
-    };
+    const payment = refund.payment;
+    // Pagamentos antigos do sandbox só têm o id do pedido.
     const chargeId = payment.gatewayChargeId ?? payment.gatewayPaymentId;
     if (!chargeId) {
-      await this.registerFailure(refund.id, attempt, 'Pagamento sem identificador no gateway', true);
+      await this.registerFailure(
+        refund.id,
+        attempt,
+        'Pagamento sem identificador no gateway',
+        true,
+      );
+      return;
+    }
+    // Nunca marcar como devolvido um dinheiro que outro gateway recebeu: o
+    // estorno só sai pelo provider que fez a cobrança.
+    if (
+      payment.gatewayProvider &&
+      payment.gatewayProvider !== this.gateway.provider
+    ) {
+      await this.registerFailure(
+        refund.id,
+        attempt,
+        `Pagamento feito pelo gateway "${payment.gatewayProvider}", mas o ativo é "${this.gateway.provider}"`,
+        true,
+      );
       return;
     }
 
     try {
       const result = await this.gateway.refundCharge({
-        provider: payment.gatewayProvider,
         gatewayChargeId: chargeId,
         // Estorno total vai sem valor: o gateway devolve o que foi capturado.
         amountCents:
@@ -354,7 +373,7 @@ export class RefundsService {
         await this.registerFailure(
           refund.id,
           attempt,
-          result.message ?? 'Gateway recusou o estorno',
+          'Gateway recusou o estorno',
         );
       }
     } catch (error) {
@@ -372,7 +391,12 @@ export class RefundsService {
     if (ids.length === 0) return;
 
     const payment = await this.prisma.payment.findFirst({
-      where: { gatewayPaymentId: { in: ids } },
+      where: {
+        OR: [
+          { gatewayChargeId: { in: ids } },
+          { gatewayPaymentId: { in: ids } },
+        ],
+      },
       include: { refunds: true },
     });
     if (!payment) {
@@ -386,7 +410,12 @@ export class RefundsService {
 
     if (event.status === 'failed') {
       if (open) {
-        await this.registerFailure(open.id, open.attempts, 'Gateway informou falha no estorno', true);
+        await this.registerFailure(
+          open.id,
+          open.attempts,
+          'Gateway informou falha no estorno',
+          true,
+        );
       }
       return;
     }

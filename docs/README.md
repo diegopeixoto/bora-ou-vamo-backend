@@ -19,6 +19,7 @@ API REST compartilhada pelo **mobile (atleta)**, pelo **web (site + painel do or
 | [Convenções](./convencoes.md) | Padrões de API, auth, erros, paginação |
 | [E-mails](./emails.md) | Templates Resend + marcador BV |
 | [Pagamentos](./pagamentos.md) | Pagar.me: configuração, fluxo e webhook |
+| [Reembolso e repasse](./reembolso-e-repasse.md) | Regras, fila de estorno e cálculo do repasse |
 | [Platform admin](./platform-admin.md) | Overview, orgs, financeiro, disputas, suporte, segurança |
 
 ---
