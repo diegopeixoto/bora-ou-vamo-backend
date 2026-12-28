@@ -17,6 +17,19 @@ export default () => ({
     process.env.SWAGGER_ENABLED != null
       ? process.env.SWAGGER_ENABLED === 'true'
       : process.env.NODE_ENV !== 'production',
+  PAYMENT_PROVIDER: (process.env.PAYMENT_PROVIDER ?? '').trim() || 'sandbox',
+  PAGARME_SECRET_KEY: process.env.PAGARME_SECRET_KEY ?? '',
+  PAGARME_PUBLIC_KEY: process.env.PAGARME_PUBLIC_KEY ?? '',
+  // Só para testes locais contra um servidor falso; vazio = API oficial.
+  PAGARME_BASE_URL: process.env.PAGARME_BASE_URL ?? '',
+  PAGARME_WEBHOOK_USER: process.env.PAGARME_WEBHOOK_USER ?? '',
+  PAGARME_WEBHOOK_PASSWORD: process.env.PAGARME_WEBHOOK_PASSWORD ?? '',
+  PAGARME_STATEMENT_DESCRIPTOR:
+    process.env.PAGARME_STATEMENT_DESCRIPTOR ?? 'BORAOUVAMO',
+  PIX_EXPIRES_IN_SECONDS: parseInt(
+    process.env.PIX_EXPIRES_IN_SECONDS ?? '900',
+    10,
+  ),
   PAYMENT_WEBHOOK_SECRET: process.env.PAYMENT_WEBHOOK_SECRET ?? '',
   PAYMENTS_SANDBOX_ENABLED:
     (process.env.PAYMENTS_SANDBOX_ENABLED ?? 'false') === 'true',

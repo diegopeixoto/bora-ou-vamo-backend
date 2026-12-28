@@ -104,6 +104,7 @@ export class PublicCheckoutService {
     return {
       preview: ctx.preview,
       config: toPublicCheckoutConfig(ctx.config),
+      payment: this.payments.gatewayPublicInfo(),
       distances: ctx.event.distances.map((distance) => ({
         id: distance.id,
         label: distance.label,
@@ -286,6 +287,19 @@ export class PublicCheckoutService {
         extraIds,
       },
       idempotencyKey.trim(),
+      {
+        customer: {
+          name: buyer.name,
+          email: buyer.email,
+          document: buyer.cpf,
+          phone: buyer.phone,
+        },
+        card: {
+          token: dto.cardToken,
+          installments: dto.installments,
+          billingAddress: dto.billingAddress,
+        },
+      },
     );
 
     // Quem retoma uma inscrição pendente trocando o meio de pagamento ganha
@@ -686,8 +700,13 @@ export class PublicCheckoutService {
       boletoBarcode: payment.boletoBarcode,
       pixExpiresAt:
         payment.method === PaymentMethod.PIX
-          ? new Date(payment.createdAt.getTime() + PIX_TTL_MS).toISOString()
+          ? (
+              payment.pixExpiresAt ??
+              new Date(payment.createdAt.getTime() + PIX_TTL_MS)
+            ).toISOString()
           : null,
+      installments: payment.installments,
+      failureReason: payment.failureReason,
       boletoDueAt:
         payment.method === PaymentMethod.BOLETO
           ? new Date(
