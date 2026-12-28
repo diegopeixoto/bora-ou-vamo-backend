@@ -100,6 +100,24 @@ enum PayoutStatus {
   BLOCKED
 }
 
+enum RefundStatus {
+  /// Aguardando envio ao gateway (ou nova tentativa)
+  PENDING
+  /// Aceito pelo gateway, aguardando confirmação por webhook
+  PROCESSING
+  SUCCEEDED
+  /// Esgotou as tentativas ou o gateway recusou — precisa de ação do admin
+  FAILED
+}
+
+enum RefundReason {
+  EVENT_CANCELLED
+  ATHLETE_REQUEST
+  ADMIN_REQUEST
+  /// Estorno feito direto no painel do gateway e recebido por webhook
+  GATEWAY
+}
+
 enum DisputeStatus {
   OPEN
   IN_REVIEW
@@ -136,36 +154,36 @@ enum SystemLogLevel {
 }
 
 model User {
-  id              String    @id @default(uuid())
-  email           String    @unique
-  phone           String?
-  passwordHash    String?
-  role            Role      @default(ATHLETE)
-  emailVerifiedAt DateTime?
-  phoneVerifiedAt DateTime?
-  totpSecret      String?
-  totpEnabledAt   DateTime?
-  failedLoginCount Int      @default(0)
-  lockedUntil     DateTime?
-  lastLoginAt     DateTime?
-  lastLoginIp     String?
+  id                 String    @id @default(uuid())
+  email              String    @unique
+  phone              String?
+  passwordHash       String?
+  role               Role      @default(ATHLETE)
+  emailVerifiedAt    DateTime?
+  phoneVerifiedAt    DateTime?
+  totpSecret         String?
+  totpEnabledAt      DateTime?
+  failedLoginCount   Int       @default(0)
+  lockedUntil        DateTime?
+  lastLoginAt        DateTime?
+  lastLoginIp        String?
   lastLoginUserAgent String?
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
-  deletedAt       DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  deletedAt          DateTime?
 
-  providers              UserAuthProvider[]
-  profile                Profile?
-  prefs                  UserPrefs?
-  sessions               Session[]
+  providers               UserAuthProvider[]
+  profile                 Profile?
+  prefs                   UserPrefs?
+  sessions                Session[]
   organizationMemberships OrganizationMember[]
-  registrations          Registration[]
-  savedPaymentMethods    SavedPaymentMethod[]
-  workoutSessions        WorkoutSession[]
-  stats                  UserStats?
-  achievements           UserAchievement[]
-  xpLedger               XpLedger[]
-  assignedSupportTickets SupportTicket[] @relation("SupportAssignee")
+  registrations           Registration[]
+  savedPaymentMethods     SavedPaymentMethod[]
+  workoutSessions         WorkoutSession[]
+  stats                   UserStats?
+  achievements            UserAchievement[]
+  xpLedger                XpLedger[]
+  assignedSupportTickets  SupportTicket[]      @relation("SupportAssignee")
 }
 
 model Session {
@@ -235,34 +253,34 @@ model UserPrefs {
 }
 
 model Organization {
-  id          String    @id @default(uuid())
-  name        String
-  cnpj        String    @unique
-  email       String
-  phone       String?
-  site        String?
-  description String?
-  logoUrl     String?
-  kycStatus   KycStatus @default(DRAFT)
-  kycRejectionReason String?
+  id                   String    @id @default(uuid())
+  name                 String
+  cnpj                 String    @unique
+  email                String
+  phone                String?
+  site                 String?
+  description          String?
+  logoUrl              String?
+  kycStatus            KycStatus @default(DRAFT)
+  kycRejectionReason   String?
   kycRejectedDocuments Json?
-  kycDocumentUrls    Json?
-  kycSubmittedAt     DateTime?
-  verifiedAt  DateTime?
-  platformFeePercent Decimal @default(8.00) @db.Decimal(5, 2)
-  suspendedAt DateTime?
-  suspendReason String?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-  deletedAt   DateTime?
+  kycDocumentUrls      Json?
+  kycSubmittedAt       DateTime?
+  verifiedAt           DateTime?
+  platformFeePercent   Decimal   @default(8.00) @db.Decimal(5, 2)
+  suspendedAt          DateTime?
+  suspendReason        String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+  deletedAt            DateTime?
 
-  members      OrganizationMember[]
-  bankAccount  OrganizationBankAccount?
-  events       Event[]
-  coupons      Coupon[]
-  campaigns    Campaign[]
-  payouts      EventPayout[]
-  disputes     Dispute[]
+  members        OrganizationMember[]
+  bankAccount    OrganizationBankAccount?
+  events         Event[]
+  coupons        Coupon[]
+  campaigns      Campaign[]
+  payouts        EventPayout[]
+  disputes       Dispute[]
   supportTickets SupportTicket[]
 
   @@index([kycStatus, kycSubmittedAt])
@@ -300,14 +318,14 @@ model OrganizationBankAccount {
 }
 
 model Event {
-  id                   String          @id @default(uuid())
+  id                   String             @id @default(uuid())
   organizationId       String
-  slug                 String          @unique
+  slug                 String             @unique
   title                String
   description          String?
   modality             EventModality
-  status               EventStatus     @default(DRAFT)
-  visibility           EventVisibility @default(PUBLIC)
+  status               EventStatus        @default(DRAFT)
+  visibility           EventVisibility    @default(PUBLIC)
   startsAt             DateTime
   startTime            String?
   city                 String
@@ -318,35 +336,35 @@ model Event {
   latitude             Float?
   longitude            Float?
   coverUrl             String?
-  priceFromCents       Int             @default(0)
+  priceFromCents       Int                @default(0)
   registrationOpensAt  DateTime?
   registrationClosesAt DateTime?
-  passFeeToAthlete     Boolean         @default(false)
-  allowCoupons         Boolean         @default(true)
-  allowTransfer        Boolean         @default(false)
-  acceptPix            Boolean         @default(true)
-  acceptCard           Boolean         @default(true)
-  acceptBoleto         Boolean         @default(false)
-  maxCardInstallments  Int             @default(3)
+  passFeeToAthlete     Boolean            @default(false)
+  allowCoupons         Boolean            @default(true)
+  allowTransfer        Boolean            @default(false)
+  acceptPix            Boolean            @default(true)
+  acceptCard           Boolean            @default(true)
+  acceptBoleto         Boolean            @default(false)
+  maxCardInstallments  Int                @default(3)
   rejectionReason      String?
-  bibEnabled           Boolean         @default(false)
+  bibEnabled           Boolean            @default(false)
   bibMode              BibAssignmentMode?
   bibStartNumber       Int?
   bibNextNumber        Int?
-  createdAt            DateTime        @default(now())
-  updatedAt            DateTime        @updatedAt
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
   deletedAt            DateTime?
 
-  organization      Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  distances         EventDistance[]
-  lots              EventLot[]
-  route             EventRoute?
-  registrations     Registration[]
-  coupons           Coupon[]
-  payout            EventPayout?
-  campaigns         Campaign[]
-  checkout          EventCheckout?
-  checkoutVersions  EventCheckoutVersion[]
+  organization     Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  distances        EventDistance[]
+  lots             EventLot[]
+  route            EventRoute?
+  registrations    Registration[]
+  coupons          Coupon[]
+  payout           EventPayout?
+  campaigns        Campaign[]
+  checkout         EventCheckout?
+  checkoutVersions EventCheckoutVersion[]
 
   @@index([startsAt, city, status])
   @@index([organizationId, status])
@@ -415,27 +433,27 @@ model EventRoute {
 }
 
 model Registration {
-  id                 String             @id @default(uuid())
-  userId             String
-  eventId            String
-  distanceId         String?
-  lotId              String?
-  status             RegistrationStatus @default(PENDING_PAYMENT)
-  qrCode             String             @unique
-  bib                String?
-  kitInfo            String?
-  pricePaidCents     Int                @default(0)
-  emergencyName      String?
-  emergencyPhone     String?
-  emergencyRelation  String?
-  athleteProfile     Json?
-  extras             Json?
-  waiverAcceptedAt   DateTime?
-  checkedInAt        DateTime?
-  paidAt             DateTime?
-  cancelledAt        DateTime?
-  createdAt          DateTime           @default(now())
-  updatedAt          DateTime           @updatedAt
+  id                String             @id @default(uuid())
+  userId            String
+  eventId           String
+  distanceId        String?
+  lotId             String?
+  status            RegistrationStatus @default(PENDING_PAYMENT)
+  qrCode            String             @unique
+  bib               String?
+  kitInfo           String?
+  pricePaidCents    Int                @default(0)
+  emergencyName     String?
+  emergencyPhone    String?
+  emergencyRelation String?
+  athleteProfile    Json?
+  extras            Json?
+  waiverAcceptedAt  DateTime?
+  checkedInAt       DateTime?
+  paidAt            DateTime?
+  cancelledAt       DateTime?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
 
   user     User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   event    Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
@@ -468,10 +486,41 @@ model Payment {
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
 
-  registration Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
-  coupon       Coupon?      @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  registration Registration    @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  coupon       Coupon?         @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  refunds      PaymentRefund[]
 
   @@index([status])
+}
+
+/// Estorno de um pagamento. Uma linha por pedido de estorno; a chamada ao
+/// gateway é feita fora da transação e reprocessada pelo scheduler.
+model PaymentRefund {
+  id                String       @id @default(uuid())
+  paymentId         String
+  /// Valor devolvido ao atleta (centavos)
+  amountCents       Int
+  /// Taxa de serviço retida (não devolvida) quando quem cancela é o atleta
+  retainedFeeCents  Int          @default(0)
+  reason            RefundReason
+  status            RefundStatus @default(PENDING)
+  note              String?
+  requestedByUserId String?
+  gatewayProvider   String?
+  gatewayRefundId   String?
+  /// Chave enviada ao gateway: a mesma em toda nova tentativa
+  idempotencyKey    String       @unique
+  attempts          Int          @default(0)
+  nextAttemptAt     DateTime?
+  lastError         String?
+  processedAt       DateTime?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId])
+  @@index([status, nextAttemptAt])
 }
 
 model Coupon {
@@ -514,17 +563,17 @@ model SavedPaymentMethod {
 }
 
 model EventCheckout {
-  id                 String    @id @default(uuid())
-  eventId            String    @unique
-  publicToken        String    @unique
-  active             Boolean   @default(true)
+  id                 String   @id @default(uuid())
+  eventId            String   @unique
+  publicToken        String   @unique
+  active             Boolean  @default(true)
   draft              Json
   published          Json?
   publishedVersionId String?
-  createdAt          DateTime  @default(now())
-  updatedAt          DateTime  @updatedAt
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
-  event    Event                   @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  event    Event                  @relation(fields: [eventId], references: [id], onDelete: Cascade)
   versions EventCheckoutVersion[]
 
   @@index([eventId])
@@ -559,6 +608,11 @@ model EventPayout {
   grossCents     Int
   feesCents      Int
   netCents       Int
+  /// Total devolvido a atletas neste evento (informativo; já fora do bruto)
+  refundedCents  Int          @default(0)
+  /// Quantidade de pagamentos confirmados que compõem o bruto
+  paidCount      Int          @default(0)
+  calculatedAt   DateTime?
   status         PayoutStatus @default(SCHEDULED)
   scheduledFor   DateTime?
   paidAt         DateTime?
@@ -635,15 +689,15 @@ model SystemLog {
 }
 
 model PlatformSettings {
-  id                     String   @id @default("default")
-  require2fa             Boolean  @default(true)
-  sessionHours           Int      @default(8)
-  lockoutAfterFailures   Int      @default(5)
-  adminEmailDomainOnly   Boolean  @default(true)
-  adminEmailDomain       String   @default("boraouvamo.com.br")
-  notifyNewDeviceEmail   Boolean  @default(false)
-  updatedAt              DateTime @updatedAt
-  createdAt              DateTime @default(now())
+  id                   String   @id @default("default")
+  require2fa           Boolean  @default(true)
+  sessionHours         Int      @default(8)
+  lockoutAfterFailures Int      @default(5)
+  adminEmailDomainOnly Boolean  @default(true)
+  adminEmailDomain     String   @default("boraouvamo.com.br")
+  notifyNewDeviceEmail Boolean  @default(false)
+  updatedAt            DateTime @updatedAt
+  createdAt            DateTime @default(now())
 }
 
 model LoginAttempt {
@@ -659,23 +713,23 @@ model LoginAttempt {
 }
 
 model Dispute {
-  id               String        @id @default(uuid())
-  organizationId   String?
-  eventId          String?
-  registrationId   String?
-  paymentId        String?
-  athleteUserId    String?
-  orderCode        String
-  athleteName      String
-  eventTitle       String
-  reason           String
-  amountCents      Int
-  status           DisputeStatus @default(OPEN)
-  resolutionNote   String?
-  openedAt         DateTime      @default(now())
-  resolvedAt       DateTime?
-  createdAt        DateTime      @default(now())
-  updatedAt        DateTime      @updatedAt
+  id             String        @id @default(uuid())
+  organizationId String?
+  eventId        String?
+  registrationId String?
+  paymentId      String?
+  athleteUserId  String?
+  orderCode      String
+  athleteName    String
+  eventTitle     String
+  reason         String
+  amountCents    Int
+  status         DisputeStatus @default(OPEN)
+  resolutionNote String?
+  openedAt       DateTime      @default(now())
+  resolvedAt     DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
 
   organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
 
@@ -685,19 +739,19 @@ model Dispute {
 }
 
 model SupportTicket {
-  id             String              @id @default(uuid())
-  subject        String
-  fromName       String
-  fromEmail      String?
-  organizationId String?
-  channel        SupportChannel      @default(EMAIL)
-  priority       SupportPriority     @default(MEDIUM)
-  status         SupportTicketStatus @default(OPEN)
-  body           String?
+  id              String              @id @default(uuid())
+  subject         String
+  fromName        String
+  fromEmail       String?
+  organizationId  String?
+  channel         SupportChannel      @default(EMAIL)
+  priority        SupportPriority     @default(MEDIUM)
+  status          SupportTicketStatus @default(OPEN)
+  body            String?
   assignedAdminId String?
-  closedAt       DateTime?
-  createdAt      DateTime            @default(now())
-  updatedAt      DateTime            @updatedAt
+  closedAt        DateTime?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
 
   organization  Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
   assignedAdmin User?         @relation("SupportAssignee", fields: [assignedAdminId], references: [id], onDelete: SetNull)
@@ -778,8 +832,8 @@ model UserStats {
 }
 
 model Achievement {
-  id          String @id @default(uuid())
-  code        String @unique
+  id          String  @id @default(uuid())
+  code        String  @unique
   title       String
   description String
   icon        String?
@@ -813,4 +867,3 @@ model XpLedger {
 
   @@index([userId, createdAt])
 }
-

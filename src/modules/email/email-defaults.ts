@@ -358,6 +358,35 @@ export const DEFAULT_EMAIL_TEMPLATES: DefaultEmailTemplate[] = [
     ].join('\n'),
   },
   {
+    key: 'refund-processed',
+    name: 'Reembolso concluído',
+    description: 'Aviso ao atleta de que o estorno foi feito no gateway.',
+    subject: 'Seu reembolso de {{valorReembolso}} foi feito — {{evento}}',
+    variables: [
+      'nome',
+      'evento',
+      'valorReembolso',
+      'hintReembolso',
+      'obsReembolso',
+      'link',
+      'linkEventos',
+    ],
+    bodyHtml: [
+      emailTitle('REEMBOLSO FEITO'),
+      emailLead(
+        'Oi, {{nome}}. Devolvemos o valor da sua inscrição em <strong style="color:#fff;">{{evento}}</strong>.',
+      ),
+      amountBox({
+        label: 'VALOR DEVOLVIDO',
+        amount: '{{valorReembolso}}',
+        hint: '{{hintReembolso}}',
+      }),
+      altText('{{obsReembolso}}'),
+      primaryButton('VER A POLÍTICA DE REEMBOLSO', '{{link}}'),
+      secondaryButton('VER OUTRAS PROVAS', '{{linkEventos}}'),
+    ].join('\n'),
+  },
+  {
     key: 'payment-received',
     name: 'Pagamento confirmado',
     description: 'Recibo simples de pagamento de inscrição (atleta).',

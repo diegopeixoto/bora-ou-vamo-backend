@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { EmailModule } from '../email/email.module';
+import { RefundsModule } from '../payments/refunds/refunds.module';
 import { OrganizerCheckoutController } from './checkout/organizer-checkout.controller';
 import { OrganizerCheckoutService } from './checkout/organizer-checkout.service';
 import { OrganizerCampaignsController } from './organizer-campaigns.controller';
@@ -13,7 +14,7 @@ import { OrganizationsController } from './organizations.controller';
 import { OrganizerService } from './organizer.service';
 
 @Module({
-  imports: [EmailModule],
+  imports: [EmailModule, RefundsModule],
   controllers: [
     OrganizationsController,
     OrganizerEventsController,

@@ -16,6 +16,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthenticatedUser } from '../auth/types/auth.types';
+import { PayoutsService } from '../payouts/payouts.service';
 import { SystemLogsService } from '../system-logs/system-logs.service';
 import {
   FinanceGroupBy,
@@ -56,6 +57,7 @@ export class PlatformAdminOpsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly systemLogs: SystemLogsService,
+    private readonly payoutsService: PayoutsService,
   ) {}
 
   async getOverview() {
@@ -926,14 +928,25 @@ export class PlatformAdminOpsService {
       throw new BadRequestException('Repasse já liberado');
     }
 
-    const updated = await this.prisma.eventPayout.update({
-      where: { id },
+    // Recalcula com os pagamentos de agora e confere prazo, reembolsos em
+    // aberto, verificação e conta do organizador.
+    const fresh = await this.payoutsService.assertReleasable(id);
+
+    const released = await this.prisma.eventPayout.updateMany({
+      where: { id, status: { not: PayoutStatus.PAID } },
       data: {
         status: PayoutStatus.PAID,
         paidAt: new Date(),
         blockedReason: null,
       },
     });
+    if (released.count === 0) {
+      throw new BadRequestException('Repasse já liberado');
+    }
+    const updated = await this.prisma.eventPayout.findUniqueOrThrow({
+      where: { id },
+    });
+    void this.payoutsService.notifyReleased(id);
 
     this.systemLogs.record({
       level: SystemLogLevel.INFO,
@@ -948,7 +961,7 @@ export class PlatformAdminOpsService {
       metadata: {
         organizationName: payout.organization.name,
         eventTitle: payout.event.title,
-        netCents: payout.netCents,
+        netCents: fresh.netCents,
       },
     });
 

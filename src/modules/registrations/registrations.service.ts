@@ -6,11 +6,14 @@ import {
 } from '@nestjs/common';
 import {
   EventStatus,
+  PaymentStatus,
   Prisma,
+  RefundReason,
   RegistrationStatus,
 } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
+import { RefundsService } from '../payments/refunds/refunds.service';
 import { AuthenticatedUser } from '../auth/types/auth.types';
 import { normalizeCheckoutConfig } from '../organizer/checkout/checkout-config';
 import {
@@ -35,7 +38,10 @@ type RegistrationWithRelations = Prisma.RegistrationGetPayload<{
 
 @Injectable()
 export class RegistrationsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly refundsService: RefundsService,
+  ) {}
 
   async findAll(user: AuthenticatedUser, query: RegistrationsQueryDto) {
     const page = query.page ?? 1;
@@ -193,7 +199,7 @@ export class RegistrationsService {
   async cancel(
     user: AuthenticatedUser,
     id: string,
-    _dto: CancelRegistrationDto,
+    dto: CancelRegistrationDto,
   ) {
     const row = await this.getOwned(user.id, id);
 
@@ -208,14 +214,40 @@ export class RegistrationsService {
       throw new BadRequestException('Inscrição não pode ser cancelada');
     }
 
-    const updated = await this.prisma.registration.update({
-      where: { id: row.id },
-      data: {
-        status: RegistrationStatus.CANCELLED,
-        cancelledAt: new Date(),
-      },
-      include: registrationInclude,
+    const payment = await this.prisma.payment.findUnique({
+      where: { registrationId: row.id },
+      select: { id: true, status: true },
     });
+
+    // Inscrição paga: cancelar é pedir o dinheiro de volta. Vale a regra da
+    // política de cancelamento (prazo e taxa de serviço retida).
+    if (payment?.status === PaymentStatus.PAID) {
+      this.refundsService.assertAthleteCanCancel(row.event.startsAt);
+      await this.refundsService.requestRefund({
+        paymentId: payment.id,
+        reason: RefundReason.ATHLETE_REQUEST,
+        policy: 'RETAIN_SERVICE_FEE',
+        requestedByUserId: user.id,
+        note: dto.reason,
+      });
+      return this.toDto(await this.getOwned(user.id, row.id));
+    }
+
+    const [updated] = await this.prisma.$transaction([
+      this.prisma.registration.update({
+        where: { id: row.id },
+        data: {
+          status: RegistrationStatus.CANCELLED,
+          cancelledAt: new Date(),
+        },
+        include: registrationInclude,
+      }),
+      // Cobrança em aberto não pode confirmar uma inscrição cancelada.
+      this.prisma.payment.updateMany({
+        where: { registrationId: row.id, status: PaymentStatus.PENDING },
+        data: { status: PaymentStatus.CANCELLED },
+      }),
+    ]);
 
     return this.toDto(updated);
   }
