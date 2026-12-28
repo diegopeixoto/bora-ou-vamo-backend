@@ -583,16 +583,6 @@ export class OrganizerService {
       throw new BadRequestException('Evento já está cancelado');
     }
 
-    const payout = await this.prisma.eventPayout.findUnique({
-      where: { eventId: id },
-      select: { status: true },
-    });
-    if (payout?.status === PayoutStatus.PAID) {
-      throw new BadRequestException(
-        'O repasse deste evento já foi pago. Fale com o suporte para cancelar.',
-      );
-    }
-
     // Estornos entram na fila antes de o evento virar cancelado: se isto
     // falhar, o organizador pode tentar de novo. O e-mail que promete o
     // reembolso só sai depois.
@@ -1170,7 +1160,7 @@ export class OrganizerService {
   async financeSummary(user: AuthenticatedUser) {
     const organizationId = await this.requireOrganizationId(user);
 
-    const [pendingAgg, paidAgg, feesAgg, grossAgg, refundedAgg] = await Promise.all([
+    const [pendingAgg, paidAgg, feesAgg, grossAgg, refundedAgg, debtAgg] = await Promise.all([
       this.prisma.eventPayout.aggregate({
         where: { organizationId, status: PayoutStatus.SCHEDULED },
         _sum: { netCents: true },
@@ -1194,6 +1184,15 @@ export class OrganizerService {
         },
         _sum: { amountCents: true },
       }),
+      this.prisma.paymentRefund.aggregate({
+        where: {
+          status: RefundStatus.SUCCEEDED,
+          organizerDebitCents: { gt: 0 },
+          debitPayoutId: null,
+          payment: { registration: { event: { organizationId } } },
+        },
+        _sum: { organizerDebitCents: true },
+      }),
     ]);
 
     return {
@@ -1202,6 +1201,7 @@ export class OrganizerService {
       feesCents: feesAgg._sum.feesCents ?? 0,
       grossCents: grossAgg._sum.grossCents ?? 0,
       refundedCents: refundedAgg._sum.amountCents ?? 0,
+      debtCents: debtAgg._sum.organizerDebitCents ?? 0,
     };
   }
 

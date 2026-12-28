@@ -11,14 +11,41 @@ Código: `src/modules/payments/refunds/` (estorno) e `src/modules/payouts/`
 | Atleta cancela a inscrição paga | Até 10 dias antes da prova. Volta o valor pago menos a taxa de serviço (`Payment.feeCents`). Depois do prazo o cancelamento é recusado. |
 | Pagamento aprovado após a reserva expirar, sem vaga | Estorno integral automático (Payment `PAID` com `failureReason` começando em `refund_due:`). |
 | Admin reembolsa | Integral por padrão; `retainServiceFee: true` aplica a regra do atleta. |
-| Repasse ao organizador | Liberado a partir de D+2 após o evento. |
+| Repasse ao organizador | Em lotes: cada pagamento confirmado entra no lote do dia "pagamento + N dias" (N = 2 por padrão, configurável por provedor, meio e parcela). |
+| Custo do gateway | Pago pelo comprador: entra como taxa (`Payment.feeCents`) na cotação e no checkout, conforme a tabela de taxas. |
 
-Do organizador saem, por pagamento confirmado: a taxa de serviço paga pelo
-atleta, o percentual da plataforma (`Organization.platformFeePercent`, 8% por
-padrão) sobre o restante e o processamento (2%) sobre o total.
+Do organizador sai, por pagamento confirmado, a taxa paga pelo comprador (ela
+cobre o gateway) e o percentual da plataforma
+(`Organization.platformFeePercent`, 8% por padrão) sobre o restante.
 
-Variáveis opcionais: `REFUND_ATHLETE_DEADLINE_DAYS` (10), `PAYOUT_DELAY_DAYS`
-(2), `PAYOUT_PROCESSING_FEE_PERCENT` (2), `REFUND_MAX_ATTEMPTS` (5).
+Variáveis opcionais: `REFUND_ATHLETE_DEADLINE_DAYS` (10),
+`PAYOUT_PROCESSING_FEE_PERCENT` (0; desconto extra do organizador sobre o
+total), `REFUND_MAX_ATTEMPTS` (5).
+
+## Taxas e prazos por provedor
+
+Tabela `PaymentFeeRule`, editada pelo admin em `GET`/`PUT
+/admin/taxas-pagamento` (o `PUT` substitui a tabela inteira e fica no log de
+auditoria). Código em `src/modules/payment-fees/`.
+
+Cada regra vale para um provedor (`Payment.gatewayProvider`: `pagarme`,
+`mercadopago`, `infinitepay`...), um meio de pagamento e, no cartão, uma faixa
+de parcelas. Campos: `percent` (percentual do gateway sobre o total),
+`fixedCents` (custo fixo por transação), `payoutDelayDays` (dias até o repasse)
+e `chargeBuyer` (`false` = a plataforma absorve o custo).
+
+- Provedor sem regra para um meio usa a tabela padrão (`pagarme`), que precisa
+  ter Pix, boleto e cartão. As faixas de parcelas começam em 1 e são contínuas.
+- A taxa do comprador é calculada "por dentro", para sobrar o valor da
+  inscrição depois que o gateway desconta a parte dele:
+  `total = teto((base + fixo) / (1 − percentual))`. Exemplo com base de
+  R$ 100,00 no cartão à vista (3,7% + R$ 0,70): total R$ 104,57.
+- A cotação (`/payments/quote` e a do checkout público) aceita `installments`,
+  porque a taxa do cartão muda com as parcelas.
+- A migração grava a tabela do Pagar.me com os valores do extrato da conta de
+  28/12/2026: Pix 0,89%; boleto R$ 2,99; cartão 3,7% à vista, 4,1% de 2 a 6x,
+  4,4% de 7 a 9x, mais R$ 0,70 por transação (processamento e antifraude). O
+  extrato não traz 10x a 12x: repetem 9x até serem informados.
 
 ## Estorno
 
@@ -41,7 +68,8 @@ PENDING ──▶ gateway.refundCharge ──▶ SUCCEEDED   (pagamento REFUNDED
 - Webhooks de estorno chegam em `RefundsService.handleGatewayRefundEvent`.
   Estorno total feito direto no painel do Pagar.me também cancela a inscrição;
   estorno parcial feito por lá fica só registrado.
-- Com o repasse do evento já pago, cancelar o evento ou reembolsar é recusado.
+- Reembolso de pagamento que já foi repassado é feito normalmente; o líquido
+  que o organizador recebeu por ele vira débito (ver Repasse).
 
 Endpoints:
 
@@ -55,12 +83,30 @@ Endpoints:
 
 ## Repasse
 
-`EventPayout` é calculado dos pagamentos confirmados que não têm estorno.
-`PayoutsScheduler` recalcula a cada 10 minutos os eventos publicados ou
-finalizados, e todo estorno concluído recalcula o evento na hora. Repasse já
-pago não muda; evento sem valor a repassar não tem repasse.
+`EventPayout` é um lote: um por evento e data de vencimento (meia-noite de
+Brasília do dia "pagamento + `payoutDelayDays`"). `Payment.payoutId` diz em que
+lote o pagamento está. `PayoutsScheduler` monta e recalcula os lotes abertos a
+cada 10 minutos, e todo estorno recalcula na hora.
 
-`POST /admin/repasses/:id/release` recalcula e só libera se: já passou D+2, não
-há reembolso em aberto no evento, o organizador está verificado, não está
-suspenso e tem conta de repasse. A liberação registra o pagamento e avisa o
-organizador por e-mail; a transferência do dinheiro em si é feita por fora.
+- Pagamento com estorno pedido sai do lote aberto. Lote vazio é apagado; lote
+  já pago nunca muda.
+- Se o pagamento estornado estava em lote já pago, o estorno guarda o líquido
+  que o organizador recebeu (`PaymentRefund.organizerDebitCents`). O débito é
+  descontado do próximo lote aberto do organizador que o comporte
+  (`EventPayout.deductionsCents`, `PaymentRefund.debitPayoutId`). Enquanto não
+  há lote, é dívida em aberto: aparece em `debtCents` no resumo financeiro do
+  organizador e em `organizerDebtCents` em `/admin/reembolsos`.
+- Evento cancelado: os lotes abertos somem e os pagamentos já repassados viram
+  débito do organizador.
+
+`POST /admin/repasses/:id/release` recalcula e só libera se: a data do lote já
+chegou, há valor a repassar, o evento não foi cancelado, o organizador está
+verificado, não está suspenso e tem conta de repasse. A liberação registra o
+pagamento e avisa o organizador por e-mail; a transferência do dinheiro em si é
+feita por fora.
+
+O prazo do repasse é uma regra da plataforma e não depende de quando o provedor
+libera o dinheiro. Cartão sem antecipação cai parcela a parcela (no Pagar.me,
+cerca de 30 dias por parcela): com `payoutDelayDays` menor que isso, a
+plataforma adianta o valor do próprio caixa. Ajuste o prazo por provedor e
+parcela na tabela de taxas.

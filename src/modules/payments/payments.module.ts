@@ -2,6 +2,7 @@ import { Module, forwardRef } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AuthModule } from '../auth/auth.module';
 import { EmailModule } from '../email/email.module';
+import { PaymentFeesModule } from '../payment-fees/payment-fees.module';
 import { PagarmeGateway } from './gateway/pagarme.gateway';
 import {
   PAYMENT_GATEWAY,
@@ -15,7 +16,12 @@ import { RefundsModule } from './refunds/refunds.module';
 import { RefundsService } from './refunds/refunds.service';
 
 @Module({
-  imports: [AuthModule, EmailModule, forwardRef(() => RefundsModule)],
+  imports: [
+    AuthModule,
+    EmailModule,
+    PaymentFeesModule,
+    forwardRef(() => RefundsModule),
+  ],
   controllers: [PaymentsController],
   providers: [
     {

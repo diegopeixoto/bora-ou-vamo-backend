@@ -363,7 +363,7 @@ model Event {
   route             EventRoute?
   registrations     Registration[]
   coupons           Coupon[]
-  payout            EventPayout?
+  payouts           EventPayout[]
   campaigns         Campaign[]
   checkout          EventCheckout?
   checkoutVersions  EventCheckoutVersion[]
@@ -489,15 +489,19 @@ model Payment {
   boletoUrl        String?
   boletoBarcode    String?
   couponId         String?
+  /// Lote de repasse em que este pagamento entrou
+  payoutId         String?
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
 
   registration Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
   coupon       Coupon?      @relation(fields: [couponId], references: [id], onDelete: SetNull)
   refunds      PaymentRefund[]
+  payout       EventPayout? @relation(fields: [payoutId], references: [id], onDelete: SetNull)
 
   @@index([status])
   @@index([gatewayPaymentId])
+  @@index([payoutId])
 }
 
 /// Estorno de um pagamento. No máximo um por pagamento; a chamada ao gateway
@@ -521,10 +525,15 @@ model PaymentRefund {
   nextAttemptAt     DateTime?
   lastError         String?
   processedAt       DateTime?
+  /// Quanto o organizador deve devolver: o líquido que ele já tinha recebido
+  organizerDebitCents Int        @default(0)
+  /// Lote de repasse que absorveu o débito (nulo = ainda não recuperado)
+  debitPayoutId     String?
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
-  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  payment     Payment      @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  debitPayout EventPayout? @relation(fields: [debitPayoutId], references: [id], onDelete: SetNull)
 
   @@index([paymentId])
   @@index([status, nextAttemptAt])
@@ -611,10 +620,12 @@ model EventCheckoutVersion {
 model EventPayout {
   id             String       @id @default(uuid())
   organizationId String
-  eventId        String       @unique
+  eventId        String
   grossCents     Int
   feesCents      Int
   netCents       Int
+  /// Débitos de reembolsos de pagamentos já repassados, descontados deste lote
+  deductionsCents Int         @default(0)
   /// Total devolvido a atletas neste evento (informativo; já fora do bruto)
   refundedCents  Int          @default(0)
   /// Quantidade de pagamentos confirmados que compõem o bruto
@@ -629,9 +640,12 @@ model EventPayout {
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   event        Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  payments     Payment[]
+  debits       PaymentRefund[]
 
   @@index([organizationId, status])
   @@index([status, scheduledFor])
+  @@index([eventId, scheduledFor])
 }
 
 model Campaign {
@@ -693,6 +707,29 @@ model SystemLog {
   @@index([category, createdAt])
   @@index([requestId])
   @@index([ip, createdAt])
+}
+
+/// Custo do gateway por meio de pagamento e faixa de parcelas. É o que o
+/// comprador paga de taxa no checkout e o prazo do repasse ao organizador.
+model PaymentFeeRule {
+  id               String        @id @default(uuid())
+  /// Provedor (Payment.gatewayProvider): pagarme, mercadopago, infinitepay...
+  provider         String        @default("pagarme")
+  method           PaymentMethod
+  installmentsFrom Int           @default(1)
+  installmentsTo   Int           @default(1)
+  /// Percentual cobrado pelo gateway sobre o total da transação
+  percent          Decimal       @default(0) @db.Decimal(5, 2)
+  /// Custo fixo por transação (processamento, antifraude, boleto)
+  fixedCents       Int           @default(0)
+  /// Dias após o pagamento para o repasse ao organizador
+  payoutDelayDays  Int           @default(2)
+  /// false = a plataforma absorve o custo em vez de cobrar do comprador
+  chargeBuyer      Boolean       @default(true)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  @@unique([provider, method, installmentsFrom])
 }
 
 model PlatformSettings {

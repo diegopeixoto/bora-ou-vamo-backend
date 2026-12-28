@@ -849,6 +849,13 @@ export class FinanceSummaryDto {
 
   @ApiProperty({ example: 31580, description: 'Devolvido a atletas (centavos)' })
   refundedCents!: number;
+
+  @ApiProperty({
+    example: 0,
+    description:
+      'Reembolsos de vendas já repassadas, a descontar dos próximos repasses',
+  })
+  debtCents!: number;
 }
 
 export class PayoutRowDto {

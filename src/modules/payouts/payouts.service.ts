@@ -8,17 +8,12 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
+import { PaymentFeesService } from '../payment-fees/payment-fees.service';
 import {
   addDays,
   computePayoutTotals,
-  payoutScheduledFor,
+  payoutBatchDate,
 } from './finance-rules';
-
-const OPEN_REFUND_STATUSES = [
-  RefundStatus.PENDING,
-  RefundStatus.PROCESSING,
-  RefundStatus.FAILED,
-];
 
 function brl(cents: number): string {
   return (cents / 100).toLocaleString('pt-BR', {
@@ -27,6 +22,11 @@ function brl(cents: number): string {
   });
 }
 
+/**
+ * Repasse ao organizador em lotes. Cada pagamento confirmado entra no lote do
+ * seu evento na data "pagamento + N dias" (N por meio de pagamento, 2 por
+ * padrão). O admin libera o lote a partir dessa data.
+ */
 @Injectable()
 export class PayoutsService {
   private readonly logger = new Logger(PayoutsService.name);
@@ -34,94 +34,242 @@ export class PayoutsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly emailService: EmailService,
+    private readonly paymentFees: PaymentFeesService,
   ) {}
 
+  /** Líquido do organizador em um pagamento (o que ele recebe por ele). */
+  organizerNetCents(
+    payment: { amountCents: number; feeCents: number },
+    platformFeePercent: number,
+  ): number {
+    return computePayoutTotals([payment], platformFeePercent).netCents;
+  }
+
   /**
-   * Recalcula e grava o repasse de um evento. Repasse já pago não muda.
-   * Evento cancelado ou sem pagamento confirmado não tem repasse: o agendado é
-   * removido e o bloqueado é zerado (o motivo do bloqueio é preservado).
+   * Coloca os pagamentos confirmados do evento nos lotes certos, tira dos
+   * lotes abertos o que foi estornado e recalcula os lotes abertos do
+   * organizador. Lote já pago nunca muda.
    */
-  async syncEventPayout(eventId: string) {
+  async syncEventPayout(eventId: string): Promise<void> {
     const event = await this.prisma.event.findUnique({
       where: { id: eventId },
-      select: {
-        id: true,
-        status: true,
-        startsAt: true,
-        organizationId: true,
-        organization: { select: { platformFeePercent: true } },
-        payout: true,
-      },
+      select: { id: true, status: true, organizationId: true },
     });
-    if (!event) return null;
-    if (event.payout?.status === PayoutStatus.PAID) return event.payout;
+    if (!event) return;
+    const cancelled = event.status === EventStatus.CANCELLED;
 
-    const [payments, refunded] = await Promise.all([
-      // Pagamento com estorno pedido (mesmo ainda não concluído) já não é do
-      // organizador.
-      this.prisma.payment.findMany({
+    // Sai do lote aberto o pagamento que deixou de ser do organizador.
+    await this.prisma.payment.updateMany({
+      where: {
+        registration: { eventId },
+        payout: { status: { not: PayoutStatus.PAID } },
+        ...(cancelled
+          ? {}
+          : {
+              OR: [
+                { status: { not: PaymentStatus.PAID } },
+                { refunds: { some: {} } },
+              ],
+            }),
+      },
+      data: { payoutId: null },
+    });
+
+    if (!cancelled) {
+      const unassigned = await this.prisma.payment.findMany({
         where: {
           status: PaymentStatus.PAID,
+          amountCents: { gt: 0 },
+          payoutId: null,
           registration: { eventId },
+          // Estorno pedido, mesmo ainda não concluído, já tira do repasse.
           refunds: { none: {} },
         },
-        select: { amountCents: true, feeCents: true },
-      }),
-      this.prisma.paymentRefund.aggregate({
-        where: {
-          status: RefundStatus.SUCCEEDED,
-          payment: { registration: { eventId } },
+        select: {
+          id: true,
+          gatewayProvider: true,
+          method: true,
+          installments: true,
+          updatedAt: true,
+          registration: { select: { paidAt: true } },
         },
-        _sum: { amountCents: true },
-      }),
-    ]);
+      });
 
-    const cancelled = event.status === EventStatus.CANCELLED;
-    const totals = computePayoutTotals(
-      cancelled ? [] : payments,
-      Number(event.organization.platformFeePercent),
-    );
-    const refundedCents = refunded._sum.amountCents ?? 0;
-
-    if (totals.paidCount === 0) {
-      if (!event.payout) return null;
-      if (event.payout.status === PayoutStatus.SCHEDULED) {
-        await this.prisma.eventPayout.delete({ where: { id: event.payout.id } });
-        return null;
+      const batchIdByDate = new Map<number, string>();
+      for (const payment of unassigned) {
+        const delay = await this.paymentFees.payoutDelayDays(
+          payment.gatewayProvider,
+          payment.method,
+          payment.installments,
+        );
+        const scheduledFor = payoutBatchDate(
+          payment.registration.paidAt ?? payment.updatedAt,
+          delay,
+        );
+        let batchId = batchIdByDate.get(scheduledFor.getTime());
+        if (!batchId) {
+          const open = await this.prisma.eventPayout.findFirst({
+            where: {
+              eventId,
+              scheduledFor,
+              status: { not: PayoutStatus.PAID },
+            },
+            select: { id: true },
+          });
+          batchId =
+            open?.id ??
+            (
+              await this.prisma.eventPayout.create({
+                data: {
+                  eventId,
+                  organizationId: event.organizationId,
+                  scheduledFor,
+                  grossCents: 0,
+                  feesCents: 0,
+                  netCents: 0,
+                },
+                select: { id: true },
+              })
+            ).id;
+          batchIdByDate.set(scheduledFor.getTime(), batchId);
+        }
+        await this.prisma.payment.update({
+          where: { id: payment.id },
+          data: { payoutId: batchId },
+        });
       }
     }
 
-    const data = {
-      grossCents: totals.grossCents,
-      feesCents: totals.feesCents,
-      netCents: totals.netCents,
-      paidCount: totals.paidCount,
-      refundedCents,
-      scheduledFor: payoutScheduledFor(event.startsAt),
-      calculatedAt: new Date(),
-    };
-
-    return this.prisma.eventPayout.upsert({
-      where: { eventId },
-      create: {
-        ...data,
-        eventId,
-        organizationId: event.organizationId,
-        status: PayoutStatus.SCHEDULED,
-      },
-      update: data,
-    });
+    await this.settleOpenBatches(event.organizationId);
   }
 
-  /** Mantém em dia o repasse de todo evento com pagamento confirmado. */
+  /**
+   * Recalcula os lotes abertos do organizador e desconta deles os débitos de
+   * reembolsos de pagamentos que já tinham sido repassados.
+   */
+  private async settleOpenBatches(organizationId: string): Promise<void> {
+    const organization = await this.prisma.organization.findUnique({
+      where: { id: organizationId },
+      select: { platformFeePercent: true },
+    });
+    if (!organization) return;
+    const percent = Number(organization.platformFeePercent);
+
+    const batches = await this.prisma.eventPayout.findMany({
+      where: { organizationId, status: { not: PayoutStatus.PAID } },
+      orderBy: [{ scheduledFor: 'asc' }, { createdAt: 'asc' }],
+      include: {
+        payments: { select: { amountCents: true, feeCents: true } },
+        debits: { select: { id: true, organizerDebitCents: true } },
+      },
+    });
+
+    const state = [];
+    for (const batch of batches) {
+      // Lote que não foi montado aqui (sem pagamentos e nunca calculado, como
+      // os de demonstração) fica como está.
+      if (batch.payments.length === 0 && !batch.calculatedAt) continue;
+      const totals = computePayoutTotals(batch.payments, percent);
+      let deductions = batch.debits.reduce(
+        (sum, debit) => sum + debit.organizerDebitCents,
+        0,
+      );
+      // O lote encolheu e não cobre mais os débitos: eles voltam para a fila.
+      if (deductions > totals.netCents) {
+        await this.prisma.paymentRefund.updateMany({
+          where: { debitPayoutId: batch.id },
+          data: { debitPayoutId: null },
+        });
+        deductions = 0;
+      }
+      state.push({ batch, totals, deductions });
+    }
+
+    const pendingDebits = await this.prisma.paymentRefund.findMany({
+      where: {
+        status: RefundStatus.SUCCEEDED,
+        organizerDebitCents: { gt: 0 },
+        debitPayoutId: null,
+        payment: { registration: { event: { organizationId } } },
+      },
+      orderBy: { processedAt: 'asc' },
+      select: { id: true, organizerDebitCents: true },
+    });
+    for (const debit of pendingDebits) {
+      const target = state.find(
+        (item) =>
+          item.batch.status === PayoutStatus.SCHEDULED &&
+          item.totals.netCents - item.deductions >= debit.organizerDebitCents,
+      );
+      if (!target) continue;
+      await this.prisma.paymentRefund.update({
+        where: { id: debit.id },
+        data: { debitPayoutId: target.batch.id },
+      });
+      target.deductions += debit.organizerDebitCents;
+    }
+
+    for (const { batch, totals, deductions } of state) {
+      if (
+        totals.paidCount === 0 &&
+        deductions === 0 &&
+        batch.status === PayoutStatus.SCHEDULED
+      ) {
+        await this.prisma.eventPayout.delete({ where: { id: batch.id } });
+        continue;
+      }
+      await this.prisma.eventPayout.update({
+        where: { id: batch.id },
+        data: {
+          grossCents: totals.grossCents,
+          feesCents: totals.feesCents,
+          deductionsCents: deductions,
+          netCents: totals.netCents - deductions,
+          paidCount: totals.paidCount,
+          calculatedAt: new Date(),
+        },
+      });
+    }
+  }
+
+  /** Quanto o organizador deve de reembolsos ainda não descontados. */
+  async outstandingDebtCents(organizationId?: string): Promise<number> {
+    const agg = await this.prisma.paymentRefund.aggregate({
+      where: {
+        status: RefundStatus.SUCCEEDED,
+        organizerDebitCents: { gt: 0 },
+        debitPayoutId: null,
+        ...(organizationId
+          ? { payment: { registration: { event: { organizationId } } } }
+          : {}),
+      },
+      _sum: { organizerDebitCents: true },
+    });
+    return agg._sum.organizerDebitCents ?? 0;
+  }
+
+  /** Mantém em dia os lotes de todo evento com pagamento a repassar. */
   async syncDuePayouts(now = new Date()): Promise<number> {
     const events = await this.prisma.event.findMany({
       where: {
         deletedAt: null,
-        status: { in: [EventStatus.PUBLISHED, EventStatus.FINISHED] },
         startsAt: { gte: addDays(now, -180) },
-        registrations: { some: { payment: { status: PaymentStatus.PAID } } },
-        OR: [{ payout: null }, { payout: { status: { not: PayoutStatus.PAID } } }],
+        OR: [
+          {
+            status: { in: [EventStatus.PUBLISHED, EventStatus.FINISHED] },
+            registrations: {
+              some: {
+                payment: {
+                  status: PaymentStatus.PAID,
+                  payoutId: null,
+                  amountCents: { gt: 0 },
+                  refunds: { none: {} },
+                },
+              },
+            },
+          },
+          { payouts: { some: { status: { not: PayoutStatus.PAID } } } },
+        ],
       },
       select: { id: true },
     });
@@ -142,8 +290,8 @@ export class PayoutsService {
   }
 
   /**
-   * Recalcula o repasse e garante que ele pode ser pago agora. Chamado antes
-   * de o admin liberar.
+   * Recalcula o lote e garante que ele pode ser pago agora. Chamado antes de
+   * o admin liberar.
    */
   async assertReleasable(payoutId: string, now = new Date()) {
     const current = await this.prisma.eventPayout.findUnique({
@@ -157,10 +305,12 @@ export class PayoutsService {
       throw new BadRequestException('Repasse já liberado');
     }
 
-    const event = await this.prisma.event.findUniqueOrThrow({
-      where: { id: current.eventId },
-      select: {
-        status: true,
+    await this.syncEventPayout(current.eventId);
+
+    const payout = await this.prisma.eventPayout.findUnique({
+      where: { id: payoutId },
+      include: {
+        event: { select: { status: true } },
         organization: {
           select: {
             kycStatus: true,
@@ -170,15 +320,13 @@ export class PayoutsService {
         },
       },
     });
-    if (event.status === EventStatus.CANCELLED) {
+    if (!payout || payout.netCents <= 0) {
+      throw new BadRequestException('Não há valor a repassar neste lote');
+    }
+    if (payout.event.status === EventStatus.CANCELLED) {
       throw new BadRequestException(
         'Evento cancelado: o valor volta para os atletas, não há repasse',
       );
-    }
-
-    const payout = await this.syncEventPayout(current.eventId);
-    if (!payout || payout.netCents <= 0) {
-      throw new BadRequestException('Não há valor a repassar neste evento');
     }
     if (payout.scheduledFor && payout.scheduledFor.getTime() > now.getTime()) {
       throw new BadRequestException(
@@ -188,26 +336,13 @@ export class PayoutsService {
         )}`,
       );
     }
-
-    const openRefunds = await this.prisma.paymentRefund.count({
-      where: {
-        status: { in: OPEN_REFUND_STATUSES },
-        payment: { registration: { eventId: current.eventId } },
-      },
-    });
-    if (openRefunds > 0) {
-      throw new BadRequestException(
-        `Há ${openRefunds} reembolso(s) em aberto neste evento. Conclua antes de liberar o repasse`,
-      );
-    }
-
-    if (event.organization.suspendedAt) {
+    if (payout.organization.suspendedAt) {
       throw new BadRequestException('Organizador suspenso');
     }
-    if (event.organization.kycStatus !== KycStatus.APPROVED) {
+    if (payout.organization.kycStatus !== KycStatus.APPROVED) {
       throw new BadRequestException('Organizador sem verificação aprovada');
     }
-    if (!event.organization.bankAccount) {
+    if (!payout.organization.bankAccount) {
       throw new BadRequestException(
         'Organizador sem conta de repasse cadastrada',
       );
@@ -257,8 +392,10 @@ export class PayoutsService {
           eventoResumo: `${payout.event.title} · ${eventDay}`,
           inscritos: String(payout.paidCount),
           bruto: brl(payout.grossCents),
-          taxaValor: `− ${brl(payout.feesCents)}`,
-          taxaPercentual: `${Number(payout.organization.platformFeePercent)}% + processamento`,
+          taxaValor: `− ${brl(payout.feesCents + payout.deductionsCents)}`,
+          taxaPercentual: `${Number(payout.organization.platformFeePercent)}% + taxa de pagamento${
+            payout.deductionsCents > 0 ? ' + reembolsos' : ''
+          }`,
           contaLinha: bank
             ? `${bank.bankName} · Ag. ${bank.agency} · CC ${bank.accountNumber}${
                 bank.accountDigit ? `-${bank.accountDigit}` : ''

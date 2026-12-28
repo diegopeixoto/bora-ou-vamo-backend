@@ -113,11 +113,6 @@ export class RefundsService implements PaymentRefundEventHandler {
         throw new NotFoundException('Pagamento não encontrado');
       }
 
-      const payout = await tx.eventPayout.findUnique({
-        where: { eventId: payment.registration.eventId },
-        select: { status: true },
-      });
-
       const existing = payment.refunds[0];
       if (existing) {
         if (existing.status === RefundStatus.FAILED) {
@@ -139,14 +134,6 @@ export class RefundsService implements PaymentRefundEventHandler {
           'Só é possível reembolsar pagamento confirmado',
         );
       }
-      if (payout?.status === PayoutStatus.PAID) {
-        // O dinheiro já saiu para o organizador: devolver daqui deixaria a
-        // plataforma no prejuízo sem ninguém decidir isso.
-        throw new BadRequestException(
-          'O repasse deste evento já foi pago ao organizador. O reembolso precisa ser tratado pelo suporte.',
-        );
-      }
-
       const amounts = computeRefundAmounts(payment, input.policy);
       const created = await tx.paymentRefund.create({
         data: {
@@ -181,20 +168,11 @@ export class RefundsService implements PaymentRefundEventHandler {
   /**
    * Evento cancelado: abre estorno integral para todo pagamento confirmado,
    * cancela as inscrições e os pagamentos pendentes. Os estornos saem pelo
-   * scheduler em lotes; nada aqui chama o gateway.
+   * scheduler em lotes; nada aqui chama o gateway. O que já foi repassado ao
+   * organizador vira débito dele quando cada estorno conclui.
    */
   async refundCancelledEvent(eventId: string, requestedByUserId?: string | null) {
     const result = await this.prisma.$transaction(async (tx) => {
-      const payout = await tx.eventPayout.findUnique({
-        where: { eventId },
-        select: { status: true },
-      });
-      if (payout?.status === PayoutStatus.PAID) {
-        throw new BadRequestException(
-          'O repasse deste evento já foi pago. O cancelamento precisa ser tratado pelo suporte.',
-        );
-      }
-
       const paid = await tx.payment.findMany({
         where: {
           status: PaymentStatus.PAID,
@@ -624,6 +602,8 @@ export class RefundsService implements PaymentRefundEventHandler {
         count: group._count._all,
         amountCents: group._sum.amountCents ?? 0,
       })),
+      // Reembolsos de pagamentos já repassados, ainda não descontados.
+      organizerDebtCents: await this.payoutsService.outstandingDebtCents(),
       meta: {
         page,
         limit,
@@ -648,6 +628,8 @@ export class RefundsService implements PaymentRefundEventHandler {
       reason: row.reason,
       amountCents: row.amountCents,
       retainedFeeCents: row.retainedFeeCents,
+      organizerDebitCents: row.organizerDebitCents,
+      debitRecovered: row.debitPayoutId != null,
       note: row.note,
       attempts: row.attempts,
       lastError: row.lastError,
@@ -734,8 +716,40 @@ export class RefundsService implements PaymentRefundEventHandler {
 
       const refund = await tx.paymentRefund.findUniqueOrThrow({
         where: { id: refundId },
-        include: { payment: true },
+        include: {
+          payment: {
+            include: {
+              payout: { select: { status: true } },
+              registration: {
+                select: {
+                  event: {
+                    select: {
+                      organization: { select: { platformFeePercent: true } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
       });
+
+      // O organizador já recebeu por este pagamento: o que ele recebeu vira
+      // débito, descontado dos próximos repasses dele.
+      if (refund.payment.payout?.status === PayoutStatus.PAID) {
+        await tx.paymentRefund.update({
+          where: { id: refundId },
+          data: {
+            organizerDebitCents: this.payoutsService.organizerNetCents(
+              refund.payment,
+              Number(
+                refund.payment.registration.event.organization
+                  .platformFeePercent,
+              ),
+            ),
+          },
+        });
+      }
 
       await tx.payment.update({
         where: { id: refund.paymentId },

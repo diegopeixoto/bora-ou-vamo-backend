@@ -4,9 +4,10 @@
  * - Atleta cancela até N dias antes da prova e recebe o valor menos a taxa de
  *   serviço (página /cancelamento do site).
  * - Organizador cancela o evento: reembolso integral, com a taxa.
- * - Repasse ao organizador: D+2 após o evento (decisão do produto em 2026-12-28).
- * - Do organizador saem a taxa da plataforma (Organization.platformFeePercent)
- *   e o processamento do pagamento, como na simulação do painel.
+ * - Repasse ao organizador: D+2 de cada pagamento (decisão do produto em
+ *   2026-12-28). O prazo por meio de pagamento fica em PaymentFeeRule.
+ * - O custo do gateway é pago pelo comprador (Payment.feeCents). Do organizador
+ *   sai a taxa da plataforma (Organization.platformFeePercent).
  */
 function intFromEnv(name: string, fallback: number): number {
   const parsed = Number.parseInt(process.env[name] ?? '', 10);
@@ -21,10 +22,11 @@ function floatFromEnv(name: string, fallback: number): number {
 export const FINANCE_RULES = {
   /** Dias antes da prova até quando o atleta cancela com reembolso. */
   athleteRefundDeadlineDays: intFromEnv('REFUND_ATHLETE_DEADLINE_DAYS', 10),
-  /** Dias após o evento para o repasse ficar disponível. */
-  payoutDelayDays: intFromEnv('PAYOUT_DELAY_DAYS', 2),
-  /** Percentual de processamento descontado do organizador. */
-  processingFeePercent: floatFromEnv('PAYOUT_PROCESSING_FEE_PERCENT', 2),
+  /**
+   * Percentual extra de processamento descontado do organizador. Zero por
+   * padrão: o custo do gateway já é cobrado do comprador.
+   */
+  processingFeePercent: floatFromEnv('PAYOUT_PROCESSING_FEE_PERCENT', 0),
   /** Tentativas de estorno no gateway antes de exigir ação do admin. */
   refundMaxAttempts: intFromEnv('REFUND_MAX_ATTEMPTS', 5),
 };
@@ -43,11 +45,17 @@ export function athleteRefundDeadline(
   return addDays(eventStartsAt, -deadlineDays);
 }
 
-export function payoutScheduledFor(
-  eventStartsAt: Date,
-  delayDays = FINANCE_RULES.payoutDelayDays,
-): Date {
-  return addDays(eventStartsAt, delayDays);
+const SAO_PAULO_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+/**
+ * Data do lote de repasse de um pagamento: o dia (horário de Brasília) em que
+ * se completam `delayDays` dias da confirmação. Pagamentos do mesmo dia caem
+ * no mesmo lote.
+ */
+export function payoutBatchDate(paidAt: Date, delayDays: number): Date {
+  const local = paidAt.getTime() - SAO_PAULO_OFFSET_MS + delayDays * DAY_MS;
+  const localMidnight = Math.floor(local / DAY_MS) * DAY_MS;
+  return new Date(localMidnight + SAO_PAULO_OFFSET_MS);
 }
 
 export type RefundPolicy = 'FULL' | 'RETAIN_SERVICE_FEE';
@@ -76,10 +84,10 @@ export type PayoutTotals = {
 };
 
 /**
- * Soma o repasse de um evento a partir dos pagamentos confirmados.
+ * Soma um lote de repasse a partir dos pagamentos confirmados.
  *
- * Por pagamento: a taxa de serviço paga pelo atleta fica com a plataforma; do
- * restante sai o percentual da plataforma; sobre o total sai o processamento.
+ * Por pagamento: a taxa paga pelo comprador (custo do gateway) não é do
+ * organizador; do restante sai o percentual da plataforma.
  * O arredondamento é por pagamento, para o extrato bater linha a linha.
  */
 export function computePayoutTotals(

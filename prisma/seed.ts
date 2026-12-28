@@ -904,8 +904,10 @@ async function seedRichProducer() {
   }
 
   await prisma.eventPayout.upsert({
-    where: { eventId: desafioPast.id },
+    // Repasse é em lotes (vários por evento): a chave do seed é um id fixo.
+    where: { id: 'seed-payout-desafio' },
     create: {
+      id: 'seed-payout-desafio',
       organizationId: organization.id,
       eventId: desafioPast.id,
       grossCents: 920400,
@@ -927,8 +929,9 @@ async function seedRichProducer() {
   });
 
   await prisma.eventPayout.upsert({
-    where: { eventId: meiaMaratona.id },
+    where: { id: 'seed-payout-meia' },
     create: {
+      id: 'seed-payout-meia',
       organizationId: organization.id,
       eventId: meiaMaratona.id,
       grossCents: 498200,
