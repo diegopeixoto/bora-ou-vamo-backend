@@ -270,6 +270,43 @@ export class RefundsService implements PaymentRefundEventHandler {
     return result;
   }
 
+  /**
+   * Pagamento aprovado depois que a reserva expirou e a vaga acabou: o
+   * controle de vagas deixa o Payment PAID com `failureReason` começando em
+   * `refund_due:`. Aqui ele ganha o estorno integral.
+   */
+  async openRefundsForExpiredReservations(limit = 50): Promise<number> {
+    const due = await this.prisma.payment.findMany({
+      where: {
+        status: PaymentStatus.PAID,
+        failureReason: { startsWith: 'refund_due:' },
+        refunds: { none: {} },
+      },
+      orderBy: { updatedAt: 'asc' },
+      take: limit,
+      select: { id: true },
+    });
+
+    let opened = 0;
+    for (const payment of due) {
+      try {
+        await this.requestRefund({
+          paymentId: payment.id,
+          reason: RefundReason.RESERVATION_EXPIRED,
+          policy: 'FULL',
+          note: 'Pagamento aprovado após a reserva expirar, sem vaga',
+        });
+        opened += 1;
+      } catch (error) {
+        this.logger.error(
+          `Falha ao abrir estorno do pagamento ${payment.id}`,
+          error instanceof Error ? error.stack : undefined,
+        );
+      }
+    }
+    return opened;
+  }
+
   /** Envia ao gateway os estornos na fila. Chamado pelo scheduler. */
   async processDueRefunds(limit = 50, now = new Date()): Promise<number> {
     const due = await this.prisma.paymentRefund.findMany({

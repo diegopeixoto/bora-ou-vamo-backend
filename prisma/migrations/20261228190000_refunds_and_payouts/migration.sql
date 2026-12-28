@@ -1,7 +1,7 @@
 -- Estorno real de pagamentos e geração do repasse ao organizador.
 
 CREATE TYPE "RefundStatus" AS ENUM ('PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED');
-CREATE TYPE "RefundReason" AS ENUM ('EVENT_CANCELLED', 'ATHLETE_REQUEST', 'ADMIN_REQUEST', 'GATEWAY');
+CREATE TYPE "RefundReason" AS ENUM ('EVENT_CANCELLED', 'ATHLETE_REQUEST', 'ADMIN_REQUEST', 'RESERVATION_EXPIRED', 'GATEWAY');
 
 CREATE TABLE "PaymentRefund" (
     "id" TEXT NOT NULL,

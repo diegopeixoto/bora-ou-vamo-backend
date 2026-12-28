@@ -15,6 +15,7 @@ export class RefundsScheduler {
 
     this.running = true;
     try {
+      await this.refundsService.openRefundsForExpiredReservations();
       const processed = await this.refundsService.processDueRefunds();
       if (processed > 0) {
         this.logger.log(`Estornos processados: ${processed}`);

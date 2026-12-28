@@ -9,6 +9,7 @@ Código: `src/modules/payments/refunds/` (estorno) e `src/modules/payouts/`
 | --- | --- |
 | Organizador cancela o evento | Estorno integral (com a taxa de serviço) para todo pagamento confirmado. Cobranças pendentes são canceladas. |
 | Atleta cancela a inscrição paga | Até 10 dias antes da prova. Volta o valor pago menos a taxa de serviço (`Payment.feeCents`). Depois do prazo o cancelamento é recusado. |
+| Pagamento aprovado após a reserva expirar, sem vaga | Estorno integral automático (Payment `PAID` com `failureReason` começando em `refund_due:`). |
 | Admin reembolsa | Integral por padrão; `retainServiceFee: true` aplica a regra do atleta. |
 | Repasse ao organizador | Liberado a partir de D+2 após o evento. |
 

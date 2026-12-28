@@ -114,6 +114,8 @@ enum RefundReason {
   EVENT_CANCELLED
   ATHLETE_REQUEST
   ADMIN_REQUEST
+  /// Pagamento aprovado depois que a reserva expirou e a vaga acabou
+  RESERVATION_EXPIRED
   /// Estorno feito direto no painel do gateway e recebido por webhook
   GATEWAY
 }
