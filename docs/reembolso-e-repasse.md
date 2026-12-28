@@ -14,13 +14,14 @@ Código: `src/modules/payments/refunds/` (estorno) e `src/modules/payouts/`
 | Repasse ao organizador | Em lotes: cada pagamento confirmado entra no lote do dia "pagamento + N dias" (N = 2 por padrão, configurável por provedor, meio e parcela). |
 | Custo do gateway | Pago pelo comprador: entra como taxa (`Payment.feeCents`) na cotação e no checkout, conforme a tabela de taxas. |
 
-Do organizador sai, por pagamento confirmado, a taxa paga pelo comprador (ela
-cobre o gateway) e o percentual da plataforma
-(`Organization.platformFeePercent`, 8% por padrão) sobre o restante.
+Do organizador saem, por pagamento confirmado: a taxa paga pelo comprador (ela
+cobre o gateway), o percentual da plataforma
+(`Organization.platformFeePercent`, 8% por padrão) e o processamento (2%), os
+dois sobre o valor da inscrição. Exemplo: inscrição de R$ 100,00 paga no Pix,
+o comprador paga R$ 101,26 e o organizador recebe R$ 90,00.
 
 Variáveis opcionais: `REFUND_ATHLETE_DEADLINE_DAYS` (10),
-`PAYOUT_PROCESSING_FEE_PERCENT` (0; desconto extra do organizador sobre o
-total), `REFUND_MAX_ATTEMPTS` (5).
+`PAYOUT_PROCESSING_FEE_PERCENT` (2), `REFUND_MAX_ATTEMPTS` (5).
 
 ## Taxas e prazos por provedor
 
