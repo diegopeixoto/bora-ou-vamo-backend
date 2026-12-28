@@ -119,3 +119,15 @@ ngrok http 3001
 ```
 
 Em `NODE_ENV=development`, origens `*.ngrok-free.app` / `*.ngrok.app` já são aceitas no CORS da API.
+
+## Testes, lint e CI
+
+```bash
+npm run lint        # ESLint (use lint:fix para corrigir)
+npm run typecheck   # tsc --noEmit
+npm test            # jest (test:watch, test:cov)
+```
+
+Os testes ficam ao lado do código, em arquivos `*.spec.ts` dentro de `src/`, e não entram no build (`tsconfig.build.json`). São testes unitários: o Prisma e os demais serviços são substituídos por mocks, então não precisam de banco nem de Redis.
+
+O pipeline em `.github/workflows/ci.yml` roda lint, tipos, testes e build em todo pull request e em cada push na `main`.
