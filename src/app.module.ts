@@ -22,7 +22,10 @@ import { MediaModule } from './modules/media/media.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { OnboardingModule } from './modules/onboarding/onboarding.module';
 import { OrganizerModule } from './modules/organizer/organizer.module';
+import { PaymentFeesModule } from './modules/payment-fees/payment-fees.module';
 import { PaymentsModule } from './modules/payments/payments.module';
+import { RefundsModule } from './modules/payments/refunds/refunds.module';
+import { PayoutsModule } from './modules/payouts/payouts.module';
 import { PlatformAdminModule } from './modules/platform-admin/platform-admin.module';
 import { PublicCheckoutModule } from './modules/public-checkout/public-checkout.module';
 import { RegistrationsModule } from './modules/registrations/registrations.module';
@@ -80,7 +83,10 @@ import { WorkoutsModule } from './modules/workouts/workouts.module';
     PlatformAdminModule,
     SearchModule,
     RegistrationsModule,
+    PaymentFeesModule,
     PaymentsModule,
+    RefundsModule,
+    PayoutsModule,
     PublicCheckoutModule,
     WorkoutsModule,
     CommunityModule,

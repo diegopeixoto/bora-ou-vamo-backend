@@ -1,15 +1,27 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AuthModule } from '../auth/auth.module';
 import { EmailModule } from '../email/email.module';
+import { PaymentFeesModule } from '../payment-fees/payment-fees.module';
 import { PagarmeGateway } from './gateway/pagarme.gateway';
-import { PAYMENT_GATEWAY, PaymentGateway } from './gateway/payment-gateway';
+import {
+  PAYMENT_GATEWAY,
+  PAYMENT_REFUND_EVENT_HANDLER,
+  PaymentGateway,
+} from './gateway/payment-gateway';
 import { SandboxGateway } from './gateway/sandbox.gateway';
 import { PaymentsController } from './payments.controller';
 import { PaymentsService } from './payments.service';
+import { RefundsModule } from './refunds/refunds.module';
+import { RefundsService } from './refunds/refunds.service';
 
 @Module({
-  imports: [AuthModule, EmailModule],
+  imports: [
+    AuthModule,
+    EmailModule,
+    PaymentFeesModule,
+    forwardRef(() => RefundsModule),
+  ],
   controllers: [PaymentsController],
   providers: [
     {
@@ -37,6 +49,8 @@ import { PaymentsService } from './payments.service';
         );
       },
     },
+    // Webhooks de estorno do gateway são tratados pelo RefundsService.
+    { provide: PAYMENT_REFUND_EVENT_HANDLER, useExisting: RefundsService },
     PaymentsService,
   ],
   exports: [PaymentsService, PAYMENT_GATEWAY],

@@ -81,6 +81,17 @@ export class PaymentQuoteRequestDto {
   @IsArray()
   @IsString({ each: true })
   extraIds?: string[];
+
+  @ApiPropertyOptional({
+    example: 3,
+    description: 'Parcelas no cartão: a taxa muda conforme a faixa',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(24)
+  installments?: number;
 }
 
 export class PaymentQuoteResponseDto {
@@ -92,7 +103,8 @@ export class PaymentQuoteResponseDto {
 
   @ApiProperty({
     example: 399,
-    description: 'Taxa plataforma em centavos (piso R$ 3,99)',
+    description:
+      'Taxa do meio de pagamento em centavos (custo do gateway repassado ao comprador)',
   })
   feeCents!: number;
 

@@ -130,6 +130,7 @@ export class PublicCheckoutService {
       dto.method,
       dto.couponCode,
       extraIds,
+      dto.installments,
     );
     if (dto.couponCode?.trim() && !quote.coupon) {
       throw new BadRequestException('Cupom inválido ou expirado');

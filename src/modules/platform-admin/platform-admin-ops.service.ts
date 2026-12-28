@@ -16,6 +16,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthenticatedUser } from '../auth/types/auth.types';
+import { PayoutsService } from '../payouts/payouts.service';
 import { SystemLogsService } from '../system-logs/system-logs.service';
 import {
   FinanceGroupBy,
@@ -56,6 +57,7 @@ export class PlatformAdminOpsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly systemLogs: SystemLogsService,
+    private readonly payoutsService: PayoutsService,
   ) {}
 
   async getOverview() {
@@ -452,7 +454,7 @@ export class PlatformAdminOpsService {
         distances: { orderBy: { createdAt: 'asc' } },
         lots: { orderBy: { number: 'asc' } },
         route: true,
-        payout: true,
+        payouts: { orderBy: { scheduledFor: 'asc' } },
         checkout: {
           select: {
             publicToken: true,
@@ -543,17 +545,19 @@ export class PlatformAdminOpsService {
             gpxUrl: event.route.gpxUrl,
           }
         : null,
-      payout: event.payout
-        ? {
-            status: event.payout.status,
-            grossCents: event.payout.grossCents,
-            feesCents: event.payout.feesCents,
-            netCents: event.payout.netCents,
-            scheduledFor: event.payout.scheduledFor?.toISOString() ?? null,
-            paidAt: event.payout.paidAt?.toISOString() ?? null,
-            blockedReason: event.payout.blockedReason,
-          }
-        : null,
+      // Resumo dos lotes de repasse do evento (um lote por data).
+      payout: this.summarizePayouts(event.payouts),
+      payouts: event.payouts.map((payout) => ({
+        id: payout.id,
+        status: payout.status,
+        grossCents: payout.grossCents,
+        feesCents: payout.feesCents,
+        deductionsCents: payout.deductionsCents,
+        netCents: payout.netCents,
+        scheduledFor: payout.scheduledFor?.toISOString() ?? null,
+        paidAt: payout.paidAt?.toISOString() ?? null,
+        blockedReason: payout.blockedReason,
+      })),
       checkout: event.checkout
         ? {
             publicToken: event.checkout.publicToken,
@@ -856,6 +860,40 @@ export class PlatformAdminOpsService {
     };
   }
 
+  private summarizePayouts(
+    payouts: Array<{
+      status: PayoutStatus;
+      grossCents: number;
+      feesCents: number;
+      netCents: number;
+      scheduledFor: Date | null;
+      paidAt: Date | null;
+      blockedReason: string | null;
+    }>,
+  ) {
+    if (payouts.length === 0) return null;
+    const open = payouts.filter((p) => p.status !== PayoutStatus.PAID);
+    const blocked = payouts.find((p) => p.status === PayoutStatus.BLOCKED);
+    const lastPaid = payouts
+      .map((p) => p.paidAt)
+      .filter((d): d is Date => d != null)
+      .sort((a, b) => b.getTime() - a.getTime())[0];
+    return {
+      status: blocked
+        ? PayoutStatus.BLOCKED
+        : open.length > 0
+          ? PayoutStatus.SCHEDULED
+          : PayoutStatus.PAID,
+      grossCents: payouts.reduce((sum, p) => sum + p.grossCents, 0),
+      feesCents: payouts.reduce((sum, p) => sum + p.feesCents, 0),
+      netCents: payouts.reduce((sum, p) => sum + p.netCents, 0),
+      // Próximo lote a liberar.
+      scheduledFor: open[0]?.scheduledFor?.toISOString() ?? null,
+      paidAt: lastPaid?.toISOString() ?? null,
+      blockedReason: blocked?.blockedReason ?? null,
+    };
+  }
+
   async listPayouts(query: OpsListQuery) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
@@ -893,6 +931,8 @@ export class PlatformAdminOpsService {
         status: row.status,
         grossCents: row.grossCents,
         feesCents: row.feesCents,
+        deductionsCents: row.deductionsCents,
+        paidCount: row.paidCount,
         netCents: row.netCents,
         scheduledFor: row.scheduledFor?.toISOString() ?? null,
         paidAt: row.paidAt?.toISOString() ?? null,
@@ -926,14 +966,25 @@ export class PlatformAdminOpsService {
       throw new BadRequestException('Repasse já liberado');
     }
 
-    const updated = await this.prisma.eventPayout.update({
-      where: { id },
+    // Recalcula com os pagamentos de agora e confere prazo, reembolsos em
+    // aberto, verificação e conta do organizador.
+    const fresh = await this.payoutsService.assertReleasable(id);
+
+    const released = await this.prisma.eventPayout.updateMany({
+      where: { id, status: { not: PayoutStatus.PAID } },
       data: {
         status: PayoutStatus.PAID,
         paidAt: new Date(),
         blockedReason: null,
       },
     });
+    if (released.count === 0) {
+      throw new BadRequestException('Repasse já liberado');
+    }
+    const updated = await this.prisma.eventPayout.findUniqueOrThrow({
+      where: { id },
+    });
+    void this.payoutsService.notifyReleased(id);
 
     this.systemLogs.record({
       level: SystemLogLevel.INFO,
@@ -948,7 +999,7 @@ export class PlatformAdminOpsService {
       metadata: {
         organizationName: payout.organization.name,
         eventTitle: payout.event.title,
-        netCents: payout.netCents,
+        netCents: fresh.netCents,
       },
     });
 

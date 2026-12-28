@@ -17,12 +17,14 @@ import {
   PaymentStatus,
   PayoutStatus,
   Prisma,
+  RefundStatus,
   RegistrationStatus,
 } from '@prisma/client';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthenticatedUser } from '../auth/types/auth.types';
 import { EmailService } from '../email/email.service';
+import { RefundsService } from '../payments/refunds/refunds.service';
 import { resolveBibConfigForWrite } from '../registrations/bib-assignment';
 import {
   OCCUPYING_STATUSES,
@@ -67,6 +69,7 @@ export class OrganizerService {
     private readonly prisma: PrismaService,
     private readonly emailService: EmailService,
     private readonly reservations: ReservationService,
+    private readonly refundsService: RefundsService,
   ) {}
 
   notImplemented(operation: string): never {
@@ -563,6 +566,11 @@ export class OrganizerService {
       throw new BadRequestException('Evento já está cancelado');
     }
 
+    // Estornos entram na fila antes de o evento virar cancelado: se isto
+    // falhar, o organizador pode tentar de novo. O e-mail que promete o
+    // reembolso só sai depois.
+    const refunds = await this.refundsService.refundCancelledEvent(id, user.id);
+
     const event = await this.prisma.event.update({
       where: { id },
       data: { status: EventStatus.CANCELLED },
@@ -573,7 +581,7 @@ export class OrganizerService {
       },
     });
 
-    await this.notifyEventCancelled(event.id);
+    await this.notifyEventCancelled(event.id, refunds.refundedRegistrationIds);
 
     return this.toOrganizerEventDto(event);
   }
@@ -1135,7 +1143,7 @@ export class OrganizerService {
   async financeSummary(user: AuthenticatedUser) {
     const organizationId = await this.requireOrganizationId(user);
 
-    const [pendingAgg, paidAgg, feesAgg, grossAgg] = await Promise.all([
+    const [pendingAgg, paidAgg, feesAgg, grossAgg, refundedAgg, debtAgg] = await Promise.all([
       this.prisma.eventPayout.aggregate({
         where: { organizationId, status: PayoutStatus.SCHEDULED },
         _sum: { netCents: true },
@@ -1152,6 +1160,22 @@ export class OrganizerService {
         where: { organizationId },
         _sum: { grossCents: true },
       }),
+      this.prisma.paymentRefund.aggregate({
+        where: {
+          status: RefundStatus.SUCCEEDED,
+          payment: { registration: { event: { organizationId } } },
+        },
+        _sum: { amountCents: true },
+      }),
+      this.prisma.paymentRefund.aggregate({
+        where: {
+          status: RefundStatus.SUCCEEDED,
+          organizerDebitCents: { gt: 0 },
+          debitPayoutId: null,
+          payment: { registration: { event: { organizationId } } },
+        },
+        _sum: { organizerDebitCents: true },
+      }),
     ]);
 
     return {
@@ -1159,6 +1183,8 @@ export class OrganizerService {
       paidCents: paidAgg._sum.netCents ?? 0,
       feesCents: feesAgg._sum.feesCents ?? 0,
       grossCents: grossAgg._sum.grossCents ?? 0,
+      refundedCents: refundedAgg._sum.amountCents ?? 0,
+      debtCents: debtAgg._sum.organizerDebitCents ?? 0,
     };
   }
 
@@ -1644,26 +1670,25 @@ export class OrganizerService {
     return Math.min(12, Math.max(1, Math.round(value)));
   }
 
-  private async notifyEventCancelled(eventId: string) {
+  private async notifyEventCancelled(
+    eventId: string,
+    refundedRegistrationIds: string[],
+  ) {
     const event = await this.prisma.event.findUnique({
       where: { id: eventId },
       include: { organization: { select: { name: true } } },
     });
     if (!event) return;
 
+    if (refundedRegistrationIds.length === 0) return;
+
+    // Só quem tinha pagamento confirmado: é para quem o reembolso foi aberto.
     const registrations = await this.prisma.registration.findMany({
-      where: {
-        eventId,
-        status: {
-          in: [RegistrationStatus.CONFIRMED, RegistrationStatus.COMPLETED],
-        },
-      },
+      where: { eventId, id: { in: refundedRegistrationIds } },
       include: {
         user: { include: { profile: { select: { name: true } } } },
       },
     });
-
-    if (registrations.length === 0) return;
 
     const webUrl = process.env.PUBLIC_WEB_URL ?? 'http://localhost:3001';
     const dateLong = new Intl.DateTimeFormat('pt-BR', {

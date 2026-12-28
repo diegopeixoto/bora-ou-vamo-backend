@@ -40,6 +40,17 @@ export class PublicCheckoutQuoteRequestDto {
   @ArrayUnique()
   @IsString({ each: true })
   extraIds?: string[];
+
+  @ApiPropertyOptional({
+    example: 3,
+    description: 'Parcelas no cartão: a taxa muda conforme a faixa',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(24)
+  installments?: number;
 }
 
 export class PublicCheckoutPurchaseRequestDto {

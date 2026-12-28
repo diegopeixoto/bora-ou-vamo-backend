@@ -23,6 +23,7 @@ import {
 } from '@prisma/client';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
+import { PaymentFeesService } from '../payment-fees/payment-fees.service';
 import { AuthenticatedUser } from '../auth/types/auth.types';
 import { AuthService } from '../auth/auth.service';
 import { EmailService } from '../email/email.service';
@@ -46,7 +47,6 @@ import {
   ValidateCouponRequestDto,
 } from './dto/payments.dto';
 
-const CARD_BOLETO_FEE_CENTS = 800;
 /** Prefixo de `Payment.failureReason` para pagamento aprovado que não virou inscrição e precisa de estorno. */
 export const REFUND_DUE_PREFIX = 'refund_due:';
 
@@ -78,6 +78,7 @@ export class PaymentsService {
     private readonly authService: AuthService,
     private readonly reservations: ReservationService,
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
+    private readonly paymentFees: PaymentFeesService,
     @Optional()
     @Inject(PAYMENT_REFUND_EVENT_HANDLER)
     private readonly refundHandler?: PaymentRefundEventHandler,
@@ -92,6 +93,7 @@ export class PaymentsService {
         dto.method,
         dto.couponCode,
         dto.extraIds,
+        dto.installments,
       );
 
     return {
@@ -203,12 +205,20 @@ export class PaymentsService {
       ? dto.extraIds
       : this.readStoredExtraIds(registration.extras);
 
+    // A taxa do cartão depende da faixa de parcelas, então as parcelas
+    // entram na cotação. A validação do limite fica em resolveCard.
+    const installments =
+      dto.method === PaymentMethod.CARD
+        ? (context.card?.installments ?? dto.installments ?? 1)
+        : 1;
+
     const quote = await this.computeQuote(
       registration.eventId,
       registration.distanceId,
       dto.method,
       dto.couponCode,
       extraIds,
+      installments,
       registration.lotId,
     );
 
@@ -249,7 +259,10 @@ export class PaymentsService {
           discountCents: quote.discountCents,
           gatewayProvider: this.gateway.provider,
           idempotencyKey: idempotencyKey.trim(),
-          installments: card?.installments ?? null,
+          installments:
+            dto.method === PaymentMethod.CARD
+              ? (card?.installments ?? installments)
+              : null,
           couponId: coupon?.id,
         },
       });
@@ -786,7 +799,19 @@ export class PaymentsService {
     const dataCurta = this.formatDayMonth(startsAt);
     const dataCompra = this.formatDateTime(payment.updatedAt);
     const valor = this.formatBrl(payment.amountCents);
-    const pagamento = this.methodLabel(payment.method);
+    // Recibo: o valor da inscrição (já com cupom e extras) e a taxa do meio
+    // de pagamento aparecem separados.
+    const valorInscricao = this.formatBrl(
+      Math.max(payment.amountCents - payment.feeCents, 0),
+    );
+    const taxaPagamento = this.formatBrl(payment.feeCents);
+    const parcelas = payment.installments ?? 1;
+    const pagamento =
+      payment.method === PaymentMethod.CARD && parcelas > 1
+        ? `Cartão · ${parcelas}x de ${this.formatBrl(
+            Math.round(payment.amountCents / parcelas),
+          )}`
+        : this.methodLabel(payment.method);
 
     try {
       await this.emailService.sendByKey({
@@ -802,6 +827,8 @@ export class PaymentsService {
           percurso: registration.distance?.label ?? '—',
           numeroPeito: registration.bib ?? '—',
           pedido: `#${payment.id.replace(/-/g, '').slice(0, 6).toUpperCase()}`,
+          valorInscricao,
+          taxaPagamento,
           valor,
           pagamento,
           emailCompra: to,
@@ -954,6 +981,7 @@ export class PaymentsService {
     method: PaymentMethod,
     couponCode?: string,
     extraIds?: string[],
+    installments?: number,
     lotId?: string | null,
   ) {
     const distance = await this.prisma.eventDistance.findFirst({
@@ -980,9 +1008,16 @@ export class PaymentsService {
     }
 
     const discountCents = coupon ? this.calcDiscount(coupon, inscriptionCents) : 0;
-    const feeCents = method === PaymentMethod.PIX ? 0 : CARD_BOLETO_FEE_CENTS;
-    const totalCents =
-      Math.max(inscriptionCents - discountCents, 0) + extrasCents + feeCents;
+    // O custo do gateway para este meio e parcelas é pago pelo comprador,
+    // conforme a tabela do provedor configurada no admin (PaymentFeeRule).
+    const baseCents = Math.max(inscriptionCents - discountCents, 0) + extrasCents;
+    const feeCents = await this.paymentFees.buyerFeeCents({
+      provider: this.gateway.provider,
+      method,
+      installments,
+      baseCents,
+    });
+    const totalCents = baseCents + feeCents;
 
     return { inscriptionCents, discountCents, feeCents, totalCents, coupon, extrasCents };
   }
@@ -1016,8 +1051,16 @@ export class PaymentsService {
     method: PaymentMethod,
     couponCode?: string,
     extraIds?: string[],
+    installments?: number,
   ) {
-    return this.computeQuote(eventId, distanceId, method, couponCode, extraIds);
+    return this.computeQuote(
+      eventId,
+      distanceId,
+      method,
+      couponCode,
+      extraIds,
+      installments,
+    );
   }
 
   private async sumPublishedExtras(eventId: string, extraIds?: string[]) {

@@ -199,6 +199,8 @@ export const DEFAULT_EMAIL_TEMPLATES: DefaultEmailTemplate[] = [
       'percurso',
       'numeroPeito',
       'pedido',
+      'valorInscricao',
+      'taxaPagamento',
       'valor',
       'pagamento',
       'emailCompra',
@@ -236,10 +238,12 @@ export const DEFAULT_EMAIL_TEMPLATES: DefaultEmailTemplate[] = [
     <td width="48%" valign="top">${halfButton('Adicionar à Carteira do Google', '{{linkCarteiraGoogle}}')}</td>
   </tr>
 </table>`,
-      sectionLabel('RESUMO DO PEDIDO'),
+      sectionLabel('RECIBO DO PAGAMENTO'),
       summaryBox([
         { label: 'Pedido', value: '{{pedido}}' },
-        { label: 'Valor pago', value: '{{valor}}' },
+        { label: 'Inscrição · {{percurso}}', value: '{{valorInscricao}}' },
+        { label: 'Taxa de pagamento', value: '{{taxaPagamento}}' },
+        { label: 'Total pago', value: '{{valor}}', emphasize: true },
         { label: 'Forma de pagamento', value: '{{pagamento}}' },
         { label: 'E-mail da compra', value: '{{emailCompra}}' },
         { label: 'Data', value: '{{dataCompra}}' },
@@ -358,6 +362,35 @@ export const DEFAULT_EMAIL_TEMPLATES: DefaultEmailTemplate[] = [
     ].join('\n'),
   },
   {
+    key: 'refund-processed',
+    name: 'Reembolso concluído',
+    description: 'Aviso ao atleta de que o estorno foi feito no gateway.',
+    subject: 'Seu reembolso de {{valorReembolso}} foi feito — {{evento}}',
+    variables: [
+      'nome',
+      'evento',
+      'valorReembolso',
+      'hintReembolso',
+      'obsReembolso',
+      'link',
+      'linkEventos',
+    ],
+    bodyHtml: [
+      emailTitle('REEMBOLSO FEITO'),
+      emailLead(
+        'Oi, {{nome}}. Devolvemos o valor da sua inscrição em <strong style="color:#fff;">{{evento}}</strong>.',
+      ),
+      amountBox({
+        label: 'VALOR DEVOLVIDO',
+        amount: '{{valorReembolso}}',
+        hint: '{{hintReembolso}}',
+      }),
+      altText('{{obsReembolso}}'),
+      primaryButton('VER A POLÍTICA DE REEMBOLSO', '{{link}}'),
+      secondaryButton('VER OUTRAS PROVAS', '{{linkEventos}}'),
+    ].join('\n'),
+  },
+  {
     key: 'payment-received',
     name: 'Pagamento confirmado',
     description: 'Recibo simples de pagamento de inscrição (atleta).',
@@ -458,6 +491,8 @@ export const PREVIEW_SAMPLE_VARS: Record<string, string> = {
   saudacao: 'Bora, João? Deixa tudo pronto para domingo.',
   horarioLargada: '07:00',
   pedido: '#48210',
+  valorInscricao: 'R$ 155,60',
+  taxaPagamento: 'R$ 2,30',
   valor: 'R$ 157,90',
   pagamento: 'Pix · aprovado na hora',
   emailCompra: 'joao@email.com',

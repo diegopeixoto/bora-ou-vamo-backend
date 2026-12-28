@@ -11,6 +11,7 @@ import {
   PrismaMock,
 } from '../../testing/prisma-mock';
 import { AuthenticatedUser } from '../auth/types/auth.types';
+import { RefundsService } from '../payments/refunds/refunds.service';
 import { ReservationService } from '../reservations/reservation.service';
 import { RegistrationsService } from './registrations.service';
 
@@ -43,6 +44,7 @@ describe('RegistrationsService', () => {
     service = new RegistrationsService(
       asPrismaService(prisma),
       new ReservationService(asPrismaService(prisma), createConfigMock()),
+      {} as unknown as RefundsService,
     );
     prisma.event.findUnique.mockResolvedValue(eventRow());
     prisma.registration.findFirst.mockResolvedValue(null);
