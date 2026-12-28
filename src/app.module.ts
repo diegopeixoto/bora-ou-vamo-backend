@@ -29,6 +29,7 @@ import { PayoutsModule } from './modules/payouts/payouts.module';
 import { PlatformAdminModule } from './modules/platform-admin/platform-admin.module';
 import { PublicCheckoutModule } from './modules/public-checkout/public-checkout.module';
 import { RegistrationsModule } from './modules/registrations/registrations.module';
+import { ReservationsModule } from './modules/reservations/reservations.module';
 import { SearchModule } from './modules/search/search.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { SystemLogsModule } from './modules/system-logs/system-logs.module';
@@ -70,6 +71,7 @@ import { WorkoutsModule } from './modules/workouts/workouts.module';
       },
     }),
     PrismaModule,
+    ReservationsModule,
     SystemLogsModule,
     HealthModule,
     AuthModule,

@@ -106,6 +106,16 @@ Cupons: `BORA10` (10%), `MEIA20`.
 
 O seed do atleta demo inclui stats/XP, sessões de treino, conquistas e eventos públicos extras para popular ranking e calendário.
 
+## Seed em produção
+
+Com `NODE_ENV=production` (imagem de deploy), `prisma db seed` **não** cria contas, organizações nem eventos de demonstração. Ele grava só o catálogo (treinos e conquistas) e avisa no log se alguma conta demo ainda existir com a senha deste repositório.
+
+| Variável | Padrão | Efeito |
+|----------|--------|--------|
+| `RUN_SEED` | `true` | `false` pula o seed inteiro no boot do container |
+| `SEED_DEMO_DATA` | `false` | `true` cria as contas demo mesmo em produção. Só para homologação |
+| `ADMIN_BOOTSTRAP_EMAIL` / `ADMIN_BOOTSTRAP_PASSWORD` | vazio | Cria o primeiro admin quando não existe nenhum admin ativo (senha com 12+ caracteres). Nunca altera conta existente; remova a senha do ambiente depois do primeiro login |
+
 ## Acesso externo com ngrok (dev)
 
 Para liberar o **web** (e a API via proxy `/backend`) sem hospedagem:
@@ -119,3 +129,15 @@ ngrok http 3001
 ```
 
 Em `NODE_ENV=development`, origens `*.ngrok-free.app` / `*.ngrok.app` já são aceitas no CORS da API.
+
+## Testes, lint e CI
+
+```bash
+npm run lint        # ESLint (use lint:fix para corrigir)
+npm run typecheck   # tsc --noEmit
+npm test            # jest (test:watch, test:cov)
+```
+
+Os testes ficam ao lado do código, em arquivos `*.spec.ts` dentro de `src/`, e não entram no build (`tsconfig.build.json`). São testes unitários: o Prisma e os demais serviços são substituídos por mocks, então não precisam de banco nem de Redis.
+
+O pipeline em `.github/workflows/ci.yml` roda lint, tipos, testes e build em todo pull request e em cada push na `main`.

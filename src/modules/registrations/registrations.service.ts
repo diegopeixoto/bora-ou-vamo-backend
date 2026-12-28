@@ -17,6 +17,11 @@ import { RefundsService } from '../payments/refunds/refunds.service';
 import { AuthenticatedUser } from '../auth/types/auth.types';
 import { normalizeCheckoutConfig } from '../organizer/checkout/checkout-config';
 import {
+  OCCUPYING_STATUSES,
+  ReservationService,
+  VacancyUnavailableError,
+} from '../reservations/reservation.service';
+import {
   CancelRegistrationDto,
   CreateRegistrationDto,
   RegistrationsQueryDto,
@@ -40,6 +45,7 @@ type RegistrationWithRelations = Prisma.RegistrationGetPayload<{
 export class RegistrationsService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly reservations: ReservationService,
     private readonly refundsService: RefundsService,
   ) {}
 
@@ -144,53 +150,63 @@ export class RegistrationsService {
       throw new BadRequestException('Distância inválida para este evento');
     }
 
-    if (dto.lotId) {
-      const lot = await this.prisma.eventLot.findFirst({
-        where: { id: dto.lotId, eventId: event.id },
-      });
-      if (!lot) {
-        throw new BadRequestException('Lote inválido para este evento');
-      }
-    }
-
-    const existing = await this.prisma.registration.findFirst({
-      where: {
-        userId: user.id,
-        eventId: event.id,
-        status: {
-          in: [
-            RegistrationStatus.PENDING_PAYMENT,
-            RegistrationStatus.CONFIRMED,
-          ],
-        },
-      },
-    });
-
-    if (existing) {
-      throw new ConflictException('Você já possui inscrição ativa neste evento');
-    }
-
     const extras = await this.resolveExtras(event.id, dto.extraIds);
     const athleteProfile = this.buildAthleteProfile(dto);
 
-    const created = await this.prisma.registration.create({
-      data: {
-        userId: user.id,
-        eventId: event.id,
-        distanceId: distance.id,
-        lotId: dto.lotId,
-        status: RegistrationStatus.PENDING_PAYMENT,
-        qrCode: this.generateQrCode(),
-        pricePaidCents: 0,
-        emergencyName: dto.emergencyName,
-        emergencyPhone: dto.emergencyPhone,
-        emergencyRelation: dto.emergencyRelation,
-        athleteProfile: athleteProfile as Prisma.InputJsonValue,
-        extras: extras as Prisma.InputJsonValue,
-        waiverAcceptedAt: dto.waiverAccepted ? new Date() : null,
-        kitInfo: `A retirada do kit do ${event.title} acontece nos dias anteriores à prova, das 10h às 20h.`,
-      },
-      include: registrationInclude,
+    // O lote enviado pelo app é ignorado: quem define o lote é a virada
+    // automática, com o evento travado, junto do limite por percurso.
+    const created = await this.prisma.$transaction(async (tx) => {
+      await this.reservations.lockEvent(tx, event.id);
+
+      const existing = await tx.registration.findFirst({
+        where: {
+          userId: user.id,
+          eventId: event.id,
+          status: { in: OCCUPYING_STATUSES },
+        },
+      });
+      if (existing) {
+        throw new ConflictException('Você já possui inscrição ativa neste evento');
+      }
+
+      let lotId: string | null;
+      try {
+        ({ lotId } = await this.reservations.claimVacancy(tx, {
+          eventId: event.id,
+          distanceId: distance.id,
+        }));
+      } catch (error) {
+        if (error instanceof VacancyUnavailableError) {
+          throw new ConflictException({
+            code: error.reason,
+            message: error.message,
+          });
+        }
+        throw error;
+      }
+
+      const row = await tx.registration.create({
+        data: {
+          userId: user.id,
+          eventId: event.id,
+          distanceId: distance.id,
+          lotId,
+          status: RegistrationStatus.PENDING_PAYMENT,
+          expiresAt: this.reservations.holdExpiresAt(null),
+          qrCode: this.generateQrCode(),
+          pricePaidCents: 0,
+          emergencyName: dto.emergencyName,
+          emergencyPhone: dto.emergencyPhone,
+          emergencyRelation: dto.emergencyRelation,
+          athleteProfile: athleteProfile as Prisma.InputJsonValue,
+          extras: extras as Prisma.InputJsonValue,
+          waiverAcceptedAt: dto.waiverAccepted ? new Date() : null,
+          kitInfo: `A retirada do kit do ${event.title} acontece nos dias anteriores à prova, das 10h às 20h.`,
+        },
+        include: registrationInclude,
+      });
+      await this.reservations.syncLots(tx, event.id);
+      return row;
     });
 
     return this.toDto(created);
@@ -233,21 +249,25 @@ export class RegistrationsService {
       return this.toDto(await this.getOwned(user.id, row.id));
     }
 
-    const [updated] = await this.prisma.$transaction([
-      this.prisma.registration.update({
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await this.reservations.lockEvent(tx, row.eventId);
+      const cancelled = await tx.registration.update({
         where: { id: row.id },
         data: {
           status: RegistrationStatus.CANCELLED,
           cancelledAt: new Date(),
         },
         include: registrationInclude,
-      }),
+      });
       // Cobrança em aberto não pode confirmar uma inscrição cancelada.
-      this.prisma.payment.updateMany({
+      await tx.payment.updateMany({
         where: { registrationId: row.id, status: PaymentStatus.PENDING },
         data: { status: PaymentStatus.CANCELLED },
-      }),
-    ]);
+      });
+      // Libera a vaga no lote na hora, sem esperar o job.
+      await this.reservations.syncLots(tx, row.eventId);
+      return cancelled;
+    });
 
     return this.toDto(updated);
   }

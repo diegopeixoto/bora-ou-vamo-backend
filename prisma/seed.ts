@@ -1128,7 +1128,154 @@ async function seedPendingKyc() {
   };
 }
 
+// Contas criadas pelo seed de demonstração, com as senhas que estão neste
+// repositório. Em produção elas não podem existir com essas senhas.
+const DEMO_ACCOUNTS: Array<{ email: string; password: string }> = [
+  { email: 'admin@admin.com', password: 'admin123' },
+  { email: 'marina@boraeventos.com', password: 'bora1234' },
+  { email: 'kyc.pendente@boraeventos.com', password: 'bora1234' },
+  { email: 'atleta@bora.com', password: '123456' },
+  { email: 'joao.runner@email.com', password: '123456' },
+  { email: 'ana.pace@email.com', password: '123456' },
+  { email: 'carlos.trail@email.com', password: '123456' },
+  { email: 'bia.sprint@email.com', password: '123456' },
+  { email: 'pedro.pending@email.com', password: '123456' },
+];
+
+const BOOTSTRAP_ADMIN_MIN_PASSWORD_LENGTH = 12;
+
+/**
+ * Cria o primeiro admin de um ambiente de produção a partir de
+ * ADMIN_BOOTSTRAP_EMAIL / ADMIN_BOOTSTRAP_PASSWORD. Só age quando ainda não
+ * existe nenhum admin ativo e nunca altera uma conta existente.
+ */
+async function bootstrapFirstAdmin() {
+  const email = process.env.ADMIN_BOOTSTRAP_EMAIL?.toLowerCase().trim();
+  const password = process.env.ADMIN_BOOTSTRAP_PASSWORD;
+
+  const activeAdmins = await prisma.user.count({
+    where: { role: Role.ADMIN, deletedAt: null },
+  });
+  if (activeAdmins > 0) return;
+
+  if (!email || !password) {
+    console.warn(
+      'Seed: nenhum admin ativo no banco. Defina ADMIN_BOOTSTRAP_EMAIL e ADMIN_BOOTSTRAP_PASSWORD para criar o primeiro admin no próximo boot.',
+    );
+    return;
+  }
+
+  if (
+    password.length < BOOTSTRAP_ADMIN_MIN_PASSWORD_LENGTH ||
+    DEMO_ACCOUNTS.some((demo) => demo.password === password)
+  ) {
+    // Avisa em vez de falhar: um erro aqui derrubaria o boot do container.
+    console.warn(
+      `Seed: admin NÃO criado. ADMIN_BOOTSTRAP_PASSWORD precisa ter pelo menos ${BOOTSTRAP_ADMIN_MIN_PASSWORD_LENGTH} caracteres e não pode ser uma senha de demonstração.`,
+    );
+    return;
+  }
+
+  const domain = email.split('@')[1];
+  if (!domain || DEMO_ACCOUNTS.some((demo) => demo.email === email)) {
+    console.warn(
+      'Seed: admin NÃO criado. ADMIN_BOOTSTRAP_EMAIL precisa ser um e-mail real, diferente das contas de demonstração.',
+    );
+    return;
+  }
+
+  const existing = await prisma.user.findUnique({ where: { email } });
+  if (existing) {
+    console.warn(
+      `Seed: ${email} já existe e não é admin ativo. Nada foi alterado; promova a conta manualmente ou use outro e-mail.`,
+    );
+    return;
+  }
+
+  const localPart = email
+    .split('@')[0]
+    .replace(/[^a-z0-9._]/g, '')
+    .slice(0, 20);
+
+  await prisma.user.create({
+    data: {
+      email,
+      passwordHash: await bcrypt.hash(password, 12),
+      role: Role.ADMIN,
+      providers: { create: { provider: 'LOCAL', providerUserId: email } },
+      profile: {
+        create: {
+          name: 'Admin Plataforma',
+          username: `admin.${localPart || 'plataforma'}.${Date.now().toString(36)}`,
+        },
+      },
+      prefs: { create: { onboardingDone: true } },
+    },
+  });
+
+  // O login de admin é restrito ao domínio configurado; sem isto o admin
+  // recém-criado poderia ficar preso fora do painel. Não mexe em settings
+  // que já existam.
+  await prisma.platformSettings.upsert({
+    where: { id: 'default' },
+    create: { id: 'default', adminEmailDomain: domain },
+    update: {},
+  });
+
+  console.log(
+    `Seed: primeiro admin criado (${email}). Remova ADMIN_BOOTSTRAP_PASSWORD do ambiente depois do primeiro login.`,
+  );
+}
+
+/** Avisa no log se alguma conta de demonstração ainda usa a senha do repositório. */
+async function warnAboutDemoCredentials() {
+  const exposed: string[] = [];
+  for (const demo of DEMO_ACCOUNTS) {
+    const user = await prisma.user.findFirst({
+      where: { email: demo.email, deletedAt: null },
+      select: { passwordHash: true },
+    });
+    if (
+      user?.passwordHash &&
+      (await bcrypt.compare(demo.password, user.passwordHash))
+    ) {
+      exposed.push(demo.email);
+    }
+  }
+
+  if (exposed.length > 0) {
+    console.warn(
+      `ATENÇÃO (segurança): ${exposed.length} conta(s) de demonstração ainda usam a senha pública do repositório: ${exposed.join(', ')}. Troque a senha ou remova essas contas.`,
+    );
+  }
+}
+
+/**
+ * Seed de produção: só dados de catálogo (treinos e conquistas) e o primeiro
+ * admin. Nenhuma conta, organização ou evento de demonstração.
+ */
+async function seedProduction() {
+  await seedWorkoutsAndAchievements();
+  await bootstrapFirstAdmin();
+  await warnAboutDemoCredentials();
+  console.log('Seed de produção OK (catálogo; sem dados de demonstração).');
+}
+
 async function main() {
+  const isProduction = process.env.NODE_ENV === 'production';
+  const demoRequested = process.env.SEED_DEMO_DATA === 'true';
+
+  if (isProduction && !demoRequested) {
+    await seedProduction();
+    return;
+  }
+
+  if (isProduction) {
+    console.warn(
+      'ATENÇÃO: SEED_DEMO_DATA=true com NODE_ENV=production. Criando contas de demonstração com senhas públicas (admin@admin.com). Use apenas em homologação.',
+    );
+  }
+
   await upsertLocalUser({
     email: 'atleta@bora.com',
     name: 'Atleta Demo',

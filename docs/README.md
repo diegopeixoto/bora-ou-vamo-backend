@@ -20,7 +20,9 @@ API REST compartilhada pelo **mobile (atleta)**, pelo **web (site + painel do or
 | [E-mails](./emails.md) | Templates Resend + marcador BV |
 | [Pagamentos](./pagamentos.md) | Pagar.me: configuração, fluxo e webhook |
 | [Reembolso e repasse](./reembolso-e-repasse.md) | Regras, fila de estorno e cálculo do repasse |
+| [Vagas e lotes](./vagas-e-lotes.md) | Reserva com prazo, limite por percurso e virada de lote |
 | [Platform admin](./platform-admin.md) | Overview, orgs, financeiro, disputas, suporte, segurança |
+| [Backup e restauração](./backup.md) | Backup diário do banco e dos documentos, como ligar e como restaurar |
 
 ---
 

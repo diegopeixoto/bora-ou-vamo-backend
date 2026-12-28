@@ -23,6 +23,7 @@ import {
   computeRefundAmounts,
 } from '../../payouts/finance-rules';
 import { PayoutsService } from '../../payouts/payouts.service';
+import { ReservationService } from '../../reservations/reservation.service';
 import { SystemLogsService } from '../../system-logs/system-logs.service';
 import {
   PAYMENT_GATEWAYS,
@@ -80,7 +81,17 @@ export class RefundsService implements PaymentRefundEventHandler {
     private readonly payoutsService: PayoutsService,
     private readonly emailService: EmailService,
     private readonly systemLogs: SystemLogsService,
+    private readonly reservations: ReservationService,
   ) {}
+
+  /** Inscrição cancelada por estorno devolve a vaga ao lote na hora. */
+  private async freeVacancy(
+    tx: Prisma.TransactionClient,
+    eventId: string,
+  ): Promise<void> {
+    await this.reservations.lockEvent(tx, eventId);
+    await this.reservations.syncLots(tx, eventId);
+  }
 
   /** Lança se já passou o prazo de cancelamento com reembolso do atleta. */
   assertAthleteCanCancel(eventStartsAt: Date, now = new Date()): void {
@@ -156,6 +167,7 @@ export class RefundsService implements PaymentRefundEventHandler {
         },
         data: { status: RegistrationStatus.CANCELLED, cancelledAt: new Date() },
       });
+      await this.freeVacancy(tx, payment.registration.eventId);
 
       return created.id;
     });
@@ -726,6 +738,7 @@ export class RefundsService implements PaymentRefundEventHandler {
               payout: { select: { status: true } },
               registration: {
                 select: {
+                  eventId: true,
                   event: {
                     select: {
                       organization: { select: { platformFeePercent: true } },
@@ -766,6 +779,7 @@ export class RefundsService implements PaymentRefundEventHandler {
         },
         data: { status: RegistrationStatus.CANCELLED, cancelledAt: new Date() },
       });
+      await this.freeVacancy(tx, refund.payment.registration.eventId);
       if (refund.payment.couponId) {
         await tx.coupon.updateMany({
           where: { id: refund.payment.couponId, usedCount: { gt: 0 } },

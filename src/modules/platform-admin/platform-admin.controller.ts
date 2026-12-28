@@ -40,6 +40,7 @@ import {
   FinanceQueryDto,
   ListEventsQueryDto,
   ListOrganizersQueryDto,
+  OpsListQueryDto,
   RejectEventDto,
   SearchQueryDto,
   SetFeeDto,
@@ -270,7 +271,7 @@ export class PlatformAdminController {
   @Get('inscricoes')
   @ApiOperation({ summary: 'Listar inscrições e pedidos' })
   listRegistrations(
-    @Query() query: PaginationQueryDto & { status?: string; q?: string },
+    @Query() query: OpsListQueryDto,
   ) {
     return this.platformAdminOps.listRegistrations(query);
   }
@@ -283,7 +284,7 @@ export class PlatformAdminController {
 
   @Get('repasses')
   @ApiOperation({ summary: 'Listar repasses da plataforma' })
-  listPayouts(@Query() query: PaginationQueryDto & { status?: string; q?: string }) {
+  listPayouts(@Query() query: OpsListQueryDto) {
     return this.platformAdminOps.listPayouts(query);
   }
 
@@ -317,7 +318,7 @@ export class PlatformAdminController {
 
   @Get('disputas')
   @ApiOperation({ summary: 'Listar disputas e estornos' })
-  listDisputes(@Query() query: PaginationQueryDto & { status?: string; q?: string }) {
+  listDisputes(@Query() query: OpsListQueryDto) {
     return this.platformAdminOps.listDisputes(query);
   }
 
@@ -341,7 +342,7 @@ export class PlatformAdminController {
   @Get('suporte')
   @ApiOperation({ summary: 'Listar tickets de suporte' })
   listSupport(
-    @Query() query: PaginationQueryDto & { status?: string; q?: string },
+    @Query() query: OpsListQueryDto,
   ) {
     return this.platformAdminOps.listSupportTickets(query);
   }
