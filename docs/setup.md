@@ -106,6 +106,16 @@ Cupons: `BORA10` (10%), `MEIA20`.
 
 O seed do atleta demo inclui stats/XP, sessões de treino, conquistas e eventos públicos extras para popular ranking e calendário.
 
+## Seed em produção
+
+Com `NODE_ENV=production` (imagem de deploy), `prisma db seed` **não** cria contas, organizações nem eventos de demonstração. Ele grava só o catálogo (treinos e conquistas) e avisa no log se alguma conta demo ainda existir com a senha deste repositório.
+
+| Variável | Padrão | Efeito |
+|----------|--------|--------|
+| `RUN_SEED` | `true` | `false` pula o seed inteiro no boot do container |
+| `SEED_DEMO_DATA` | `false` | `true` cria as contas demo mesmo em produção. Só para homologação |
+| `ADMIN_BOOTSTRAP_EMAIL` / `ADMIN_BOOTSTRAP_PASSWORD` | vazio | Cria o primeiro admin quando não existe nenhum admin ativo (senha com 12+ caracteres). Nunca altera conta existente; remova a senha do ambiente depois do primeiro login |
+
 ## Acesso externo com ngrok (dev)
 
 Para liberar o **web** (e a API via proxy `/backend`) sem hospedagem:
