@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty } from '@nestjs/swagger';
 import { EventModality } from '@prisma/client';
 import { ArrayMinSize, IsArray, IsEnum, IsString } from 'class-validator';
 import { SuccessResponseDto } from '../../../common/dto/api-response.dto';
