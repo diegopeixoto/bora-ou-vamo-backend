@@ -30,6 +30,7 @@ import {
   PaymentRefundEventHandler,
 } from './gateway/payment-gateway';
 import { SandboxGateway } from './gateway/sandbox.gateway';
+import { ReservationService } from '../reservations/reservation.service';
 import { PaymentsService } from './payments.service';
 
 jest.mock('../registrations/bib-assignment', () => ({
@@ -84,6 +85,7 @@ describe('PaymentsService', () => {
       createConfigMock(config),
       emailService as unknown as EmailService,
       authService as unknown as AuthService,
+      new ReservationService(asPrismaService(prisma), createConfigMock()),
       gateway,
       refundHandler,
     );
@@ -130,7 +132,38 @@ describe('PaymentsService', () => {
       webOrigin: jest.fn().mockReturnValue('https://web.teste'),
       sendPasswordSetupEmail: jest.fn(),
     };
+    // Sem lote por padrão: vale o preço do percurso.
+    prisma.eventLot.findFirst.mockResolvedValue(null);
+    prisma.eventLot.findMany.mockResolvedValue([]);
+    prisma.registration.groupBy.mockResolvedValue([]);
+    mockReservedRegistration();
   });
+
+  /** A inscrição segue pendente: o checkout só grava o prazo da reserva. */
+  function expectOnlyHoldDeadline() {
+    expect(prisma.registration.update).toHaveBeenCalledTimes(1);
+    expect(prisma.registration.update).toHaveBeenCalledWith({
+      where: { id: 'reg-1' },
+      data: { expiresAt: expect.any(Date) },
+    });
+  }
+
+  /** Inscrição como a reserva de vagas lê ao gravar o prazo e ao confirmar. */
+  function mockReservedRegistration(overrides: Record<string, unknown> = {}) {
+    const row = {
+      id: 'reg-1',
+      userId: athlete.id,
+      eventId: 'ev-1',
+      distanceId: 'dist-1',
+      lotId: null,
+      status: RegistrationStatus.PENDING_PAYMENT,
+      createdAt: new Date(),
+      expiredAt: null,
+      ...overrides,
+    };
+    prisma.registration.findUnique.mockResolvedValue(row);
+    prisma.registration.findUniqueOrThrow.mockResolvedValue(row);
+  }
 
   describe('cálculo do valor', () => {
     function mockDistance(priceCents: number, allowCoupons = true) {
@@ -164,6 +197,22 @@ describe('PaymentsService', () => {
         feeCents: 0,
         totalCents: 10000,
       });
+    });
+
+    it('cobra o preço do lote aberto no lugar do preço do percurso', async () => {
+      mockDistance(10000);
+      prisma.eventLot.findFirst.mockResolvedValue({ priceCents: 13000 });
+      const quote = await build().computeCheckoutQuote(
+        'ev-1',
+        'dist-1',
+        PaymentMethod.CARD,
+      );
+      expect(quote).toMatchObject({ inscriptionCents: 13000, totalCents: 13800 });
+      expect(prisma.eventLot.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { eventId: 'ev-1', status: 'ACTIVE' },
+        }),
+      );
     });
 
     it.each([PaymentMethod.CARD, PaymentMethod.BOLETO])(
@@ -418,9 +467,47 @@ describe('PaymentsService', () => {
             }),
           }),
         );
-        expect(prisma.registration.update).not.toHaveBeenCalled();
+        expectOnlyHoldDeadline();
       },
     );
+
+    it('cobra o preço do lote em que a inscrição entrou', async () => {
+      mockRegistration({ lotId: 'lot-1' });
+      prisma.eventLot.findFirst.mockResolvedValue({ priceCents: 7900 });
+      await build().checkout(athlete, dto, 'chave-1');
+      expect(prisma.eventLot.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'lot-1', eventId: 'ev-1' } }),
+      );
+      expect(prisma.payment.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ amountCents: 7900 }),
+        }),
+      );
+    });
+
+    it('boleto segura a vaga por mais tempo que Pix', async () => {
+      mockRegistration({
+        event: {
+          title: 'Corrida Teste',
+          status: EventStatus.PUBLISHED,
+          acceptPix: true,
+          acceptCard: true,
+          acceptBoleto: true,
+          maxCardInstallments: 1,
+        },
+      });
+      const heldFor = async (method: PaymentMethod, key: string) => {
+        prisma.registration.update.mockClear();
+        const before = Date.now();
+        await build().checkout(athlete, { ...dto, method }, key);
+        const { expiresAt } = prisma.registration.update.mock.calls[0][0].data as {
+          expiresAt: Date;
+        };
+        return Math.round((expiresAt.getTime() - before) / 60_000);
+      };
+      expect(await heldFor(PaymentMethod.PIX, 'chave-pix')).toBe(20);
+      expect(await heldFor(PaymentMethod.BOLETO, 'chave-boleto')).toBe(5 * 24 * 60);
+    });
 
     it('substitui o pagamento anterior ao trocar de método', async () => {
       mockRegistration({
@@ -524,7 +611,7 @@ describe('PaymentsService', () => {
         });
         // Pix nasce pendente: quem confirma é o webhook.
         expect(prisma.payment.updateMany).not.toHaveBeenCalled();
-        expect(prisma.registration.update).not.toHaveBeenCalled();
+        expectOnlyHoldDeadline();
       });
 
       it('confirma a inscrição quando o cartão é aprovado na hora', async () => {
@@ -592,7 +679,7 @@ describe('PaymentsService', () => {
             failureReason: 'Saldo insuficiente',
           },
         });
-        expect(prisma.registration.update).not.toHaveBeenCalled();
+        expectOnlyHoldDeadline();
       });
 
       it.each([
@@ -793,6 +880,93 @@ describe('PaymentsService', () => {
         });
         expect(assignBibIfNeeded).toHaveBeenCalledWith(prisma, 'reg-1');
         expect(prisma.coupon.update).not.toHaveBeenCalled();
+      });
+
+      it('trava o evento antes de confirmar a inscrição', async () => {
+        prisma.payment.findFirst.mockResolvedValue(paymentRow());
+        mockPaymentTransition();
+        await deliver();
+        expect(String(prisma.$queryRaw.mock.calls[0][0].join('?'))).toContain(
+          'FOR UPDATE',
+        );
+        expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+          prisma.registration.update.mock.invocationCallOrder[0],
+        );
+      });
+
+      describe('pagamento que chega depois de a reserva expirar', () => {
+        function mockLatePayment(
+          registration: Record<string, unknown>,
+          occupied: number,
+        ) {
+          const row = paymentRow({
+            status: PaymentStatus.CANCELLED,
+            couponId: 'cup-1',
+          });
+          prisma.payment.findFirst.mockResolvedValue(row);
+          mockPaymentTransition(row);
+          mockReservedRegistration({
+            status: RegistrationStatus.CANCELLED,
+            ...registration,
+          });
+          prisma.registration.findFirst.mockResolvedValue(null);
+          prisma.eventDistance.findFirst.mockResolvedValue({
+            id: 'dist-1',
+            totalVacancies: 1,
+          });
+          prisma.registration.count.mockResolvedValue(occupied);
+          (assignBibIfNeeded as jest.Mock).mockClear();
+        }
+
+        it('reativa e confirma a inscrição quando ainda há vaga', async () => {
+          mockLatePayment({ expiredAt: new Date() }, 0);
+          await deliver();
+          expect(prisma.registration.update).toHaveBeenCalledWith({
+            where: { id: 'reg-1' },
+            data: expect.objectContaining({
+              status: RegistrationStatus.CONFIRMED,
+              expiresAt: null,
+              expiredAt: null,
+              cancelledAt: null,
+            }),
+          });
+          expect(assignBibIfNeeded).toHaveBeenCalledWith(prisma, 'reg-1');
+          expect(prisma.coupon.update).toHaveBeenCalled();
+        });
+
+        it('sem vaga, deixa o pagamento PAID marcado para estorno e não confirma', async () => {
+          mockLatePayment({ expiredAt: new Date() }, 1);
+          await expect(deliver()).resolves.toEqual({ success: true });
+          expect(prisma.payment.update).toHaveBeenCalledWith({
+            where: { id: 'pay-1' },
+            data: { failureReason: 'refund_due:SOLD_OUT' },
+          });
+          expect(prisma.registration.update).not.toHaveBeenCalled();
+          expect(assignBibIfNeeded).not.toHaveBeenCalled();
+          expect(prisma.coupon.update).not.toHaveBeenCalled();
+          expect(emailService.sendByKey).not.toHaveBeenCalled();
+        });
+
+        it('não reabre inscrição cancelada pelo atleta', async () => {
+          mockLatePayment({ expiredAt: null }, 0);
+          await deliver();
+          expect(prisma.payment.update).toHaveBeenCalledWith({
+            where: { id: 'pay-1' },
+            data: { failureReason: 'refund_due:CANCELLED' },
+          });
+          expect(prisma.registration.update).not.toHaveBeenCalled();
+        });
+
+        it('não confirma se o atleta já tem outra inscrição ativa no evento', async () => {
+          mockLatePayment({ expiredAt: new Date() }, 0);
+          prisma.registration.findFirst.mockResolvedValue({ id: 'reg-nova' });
+          await deliver();
+          expect(prisma.payment.update).toHaveBeenCalledWith({
+            where: { id: 'pay-1' },
+            data: { failureReason: 'refund_due:DUPLICATE' },
+          });
+          expect(prisma.registration.update).not.toHaveBeenCalled();
+        });
       });
 
       it('conta o uso do cupom quando o pagamento é aprovado', async () => {

@@ -3,13 +3,15 @@ import {
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
-import { EventStatus, RegistrationStatus } from '@prisma/client';
+import { EventStatus, LotStatus, RegistrationStatus } from '@prisma/client';
+import { createConfigMock } from '../../testing/config-mock';
 import {
   asPrismaService,
   createPrismaMock,
   PrismaMock,
 } from '../../testing/prisma-mock';
 import { AuthenticatedUser } from '../auth/types/auth.types';
+import { ReservationService } from '../reservations/reservation.service';
 import { RegistrationsService } from './registrations.service';
 
 const athlete: AuthenticatedUser = {
@@ -38,9 +40,21 @@ describe('RegistrationsService', () => {
 
   beforeEach(() => {
     prisma = createPrismaMock();
-    service = new RegistrationsService(asPrismaService(prisma));
+    service = new RegistrationsService(
+      asPrismaService(prisma),
+      new ReservationService(asPrismaService(prisma), createConfigMock()),
+    );
     prisma.event.findUnique.mockResolvedValue(eventRow());
     prisma.registration.findFirst.mockResolvedValue(null);
+    // Lidos pela reserva dentro da transação travada: percurso sem limite,
+    // evento sem lotes.
+    prisma.eventDistance.findFirst.mockResolvedValue({
+      id: 'dist-1',
+      totalVacancies: null,
+    });
+    prisma.registration.count.mockResolvedValue(0);
+    prisma.registration.groupBy.mockResolvedValue([]);
+    prisma.eventLot.findMany.mockResolvedValue([]);
   });
 
   describe('criar inscrição pelo app', () => {
@@ -62,14 +76,27 @@ describe('RegistrationsService', () => {
       expect(prisma.registration.create).not.toHaveBeenCalled();
     });
 
-    it('recusa lote que não pertence ao evento', async () => {
-      prisma.eventLot.findFirst.mockResolvedValue(null);
+    it('ignora o lote enviado pelo app e usa o lote aberto', async () => {
+      prisma.eventLot.findMany.mockResolvedValue([
+        {
+          id: 'lote-aberto',
+          number: 1,
+          status: LotStatus.ACTIVE,
+          startsAt: null,
+          endsAt: null,
+          totalVacancies: null,
+          soldCount: 0,
+        },
+      ]);
+      prisma.registration.create.mockRejectedValue(new Error('parar aqui'));
       await expect(
         service.create(athlete, { ...dto, lotId: 'lote-de-outro-evento' }),
-      ).rejects.toThrow('Lote inválido para este evento');
-      expect(prisma.eventLot.findFirst).toHaveBeenCalledWith({
-        where: { id: 'lote-de-outro-evento', eventId: 'ev-1' },
-      });
+      ).rejects.toThrow('parar aqui');
+      expect(prisma.registration.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ lotId: 'lote-aberto' }),
+        }),
+      );
     });
 
     it('recusa segunda inscrição ativa do mesmo atleta no evento', async () => {
@@ -90,13 +117,59 @@ describe('RegistrationsService', () => {
             status: RegistrationStatus.PENDING_PAYMENT,
             pricePaidCents: 0,
             qrCode: expect.stringMatching(/^BV-[0-9A-F]{8}$/),
+            expiresAt: expect.any(Date),
           }),
         }),
       );
     });
 
-    // Hoje só o checkout público confere as vagas; a inscrição pelo app não.
-    it.todo('recusa a inscrição quando a distância ou o evento está lotado');
+    it('trava o evento antes de conferir duplicidade e vaga', async () => {
+      prisma.registration.create.mockRejectedValue(new Error('parar aqui'));
+      await expect(service.create(athlete, dto)).rejects.toThrow('parar aqui');
+      expect(String(prisma.$queryRaw.mock.calls[0][0].join('?'))).toContain(
+        'FOR UPDATE',
+      );
+      const lockOrder = prisma.$queryRaw.mock.invocationCallOrder[0];
+      expect(lockOrder).toBeLessThan(
+        prisma.registration.findFirst.mock.invocationCallOrder[0],
+      );
+      expect(lockOrder).toBeLessThan(
+        prisma.registration.count.mock.invocationCallOrder[0] ?? Infinity,
+      );
+    });
+
+    it('recusa a inscrição quando o percurso está lotado, contando pendentes', async () => {
+      prisma.eventDistance.findFirst.mockResolvedValue({
+        id: 'dist-1',
+        totalVacancies: 50,
+      });
+      prisma.registration.count.mockResolvedValue(50);
+      await expect(service.create(athlete, dto)).rejects.toMatchObject({
+        response: { code: 'DISTANCE_SOLD_OUT' },
+      });
+      expect(prisma.registration.create).not.toHaveBeenCalled();
+    });
+
+    it('recusa a inscrição quando o evento tem lotes e nenhum está aberto', async () => {
+      prisma.eventLot.findMany.mockResolvedValue([
+        {
+          id: 'lote-1',
+          number: 1,
+          status: LotStatus.CLOSED,
+          startsAt: null,
+          endsAt: null,
+          totalVacancies: 10,
+          soldCount: 10,
+        },
+      ]);
+      prisma.registration.groupBy.mockResolvedValue([
+        { lotId: 'lote-1', _count: { _all: 10 } },
+      ]);
+      await expect(service.create(athlete, dto)).rejects.toMatchObject({
+        response: { code: 'LOT_UNAVAILABLE' },
+      });
+      expect(prisma.registration.create).not.toHaveBeenCalled();
+    });
   });
 
   describe('dono da inscrição', () => {
