@@ -781,7 +781,19 @@ export class PaymentsService {
     const dataCurta = this.formatDayMonth(startsAt);
     const dataCompra = this.formatDateTime(payment.updatedAt);
     const valor = this.formatBrl(payment.amountCents);
-    const pagamento = this.methodLabel(payment.method);
+    // Recibo: o valor da inscrição (já com cupom e extras) e a taxa do meio
+    // de pagamento aparecem separados.
+    const valorInscricao = this.formatBrl(
+      Math.max(payment.amountCents - payment.feeCents, 0),
+    );
+    const taxaPagamento = this.formatBrl(payment.feeCents);
+    const parcelas = payment.installments ?? 1;
+    const pagamento =
+      payment.method === PaymentMethod.CARD && parcelas > 1
+        ? `Cartão · ${parcelas}x de ${this.formatBrl(
+            Math.round(payment.amountCents / parcelas),
+          )}`
+        : this.methodLabel(payment.method);
 
     try {
       await this.emailService.sendByKey({
@@ -797,6 +809,8 @@ export class PaymentsService {
           percurso: registration.distance?.label ?? '—',
           numeroPeito: registration.bib ?? '—',
           pedido: `#${payment.id.replace(/-/g, '').slice(0, 6).toUpperCase()}`,
+          valorInscricao,
+          taxaPagamento,
           valor,
           pagamento,
           emailCompra: to,
