@@ -19,6 +19,7 @@ API REST compartilhada pelo **mobile (atleta)**, pelo **web (site + painel do or
 | [Convenções](./convencoes.md) | Padrões de API, auth, erros, paginação |
 | [E-mails](./emails.md) | Templates Resend + marcador BV |
 | [Platform admin](./platform-admin.md) | Overview, orgs, financeiro, disputas, suporte, segurança |
+| [Backup e restauração](./backup.md) | Backup diário do banco e dos documentos, como ligar e como restaurar |
 
 ---
 
